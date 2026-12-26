@@ -29,6 +29,7 @@ func TestParseExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.SplitArgv()
 	if e.Type != TypeExec || e.PID != 4242 || e.PPID != 1 || e.UID != 1000 || e.Comm != "pnp-child" {
 		t.Fatalf("header fields wrong: %+v", e)
 	}
@@ -53,6 +54,7 @@ func TestParseExecTruncatedArgv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.SplitArgv()
 	if !e.ArgvTruncated || len(e.Argv) != 1 || len(e.Argv[0]) != ArgvShort {
 		t.Fatalf("expected one truncated arg, got %d args truncated=%v", len(e.Argv), e.ArgvTruncated)
 	}
@@ -65,6 +67,7 @@ func TestParseExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.SplitArgv()
 	if e.ExitCode == nil || *e.ExitCode != 3 {
 		t.Fatalf("exit code wrong: %v", e.ExitCode)
 	}
@@ -80,6 +83,7 @@ func TestParseExitBySignal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.SplitArgv()
 	if *e.ExitCode != 0 || e.Signal != 9 {
 		t.Fatalf("code %d signal %d, want 0 and 9", *e.ExitCode, e.Signal)
 	}
@@ -97,6 +101,7 @@ func TestParseTCPConnectIPv4(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.SplitArgv()
 	if e.Family != "inet" || e.SAddr != "127.0.0.1" || e.DAddr != "10.1.2.3" || e.SPort != 51000 || e.DPort != 8080 {
 		t.Fatalf("addresses wrong: %+v", e)
 	}
@@ -113,6 +118,7 @@ func TestParseUDPIPv6(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.SplitArgv()
 	if e.Family != "inet6" || e.DAddr != "::1" || e.DPort != 53 || e.Bytes != 64 {
 		t.Fatalf("udp fields wrong: %+v", e)
 	}

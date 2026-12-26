@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -77,11 +78,8 @@ func cmdTrace(args []string) error {
 	ctx, cancel := c.Context()
 	defer cancel()
 	st, err := pipeline.Run(ctx, pipeline.TracerSource{T: t}, pipeline.Config{QueueSize: c.Queue, Policy: pol, Out: out, Metrics: reg})
-	if err != nil {
-		return err
-	}
 	if !c.Quiet {
-		return cli.PrintSummary(st, map[string]any{"attached": t.Attach.Attached, "ringbuf_bytes": t.RingBytes()})
+		err = errors.Join(err, cli.PrintSummary(st, map[string]any{"attached": t.Attach.Attached, "ringbuf_bytes": t.RingBytes()}))
 	}
-	return nil
+	return err
 }

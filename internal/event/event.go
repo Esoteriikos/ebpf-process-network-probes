@@ -41,6 +41,21 @@ func (t Type) String() string {
 	return fmt.Sprintf("type%d", uint32(t))
 }
 
+// Class ranks a type by what it is worth when not everything fits, from 0, the
+// most valuable, to Classes-1. It matches enum ev_class in bpf/event.h.
+func (t Type) Class() int {
+	switch t {
+	case TypeExec, TypeTCPConnect:
+		return 0
+	case TypeExit, TypeTCPAccept:
+		return 1
+	}
+	return 2
+}
+
+// Classes is the number of classes.
+const Classes = 3
+
 // ParseType is the inverse of String.
 func ParseType(s string) (Type, bool) {
 	for i, n := range typeNames {
@@ -83,6 +98,7 @@ type Event struct {
 
 	Argv          []string `json:"argv,omitempty"`
 	ArgvTruncated bool     `json:"argv_truncated,omitempty"`
+	argvBlock     string   // argv as the kernel wrote it, until SplitArgv
 	ExitCode      *uint32  `json:"exit_code,omitempty"`
 	Signal        uint32   `json:"signal,omitempty"` // signal that killed the process
 
@@ -123,7 +139,7 @@ const (
 )
 
 // Parse decodes one raw ring buffer record. It does not set Time; the caller
-// knows the boot time offset.
+// knows the boot time offset. Argv stays empty until SplitArgv.
 func Parse(raw []byte) (Event, error) {
 	if len(raw) < HeaderSize {
 		return Event{}, fmt.Errorf("event record is %d bytes, want at least %d", len(raw), HeaderSize)
@@ -149,7 +165,7 @@ func Parse(raw []byte) (Event, error) {
 		if !e.ArgvTruncated {
 			block = block[:full]
 		}
-		e.Argv = splitArgv(block)
+		e.argvBlock = string(block)
 	case TypeExit:
 		status := le.Uint32(raw[offExitCode:])
 		code := status >> 8 & 0xff
@@ -183,11 +199,12 @@ func cString(b []byte) string {
 	return string(b)
 }
 
-// splitArgv splits the NUL-separated argv block.
-func splitArgv(b []byte) []string {
-	s := strings.TrimSuffix(string(b), "\x00")
-	if s == "" {
-		return nil
+// SplitArgv fills Argv from the block Parse kept. A block of 1024 bytes can
+// hold hundreds of arguments, and as a slice they would take many times the
+// space, so events wait in the queue unsplit.
+func (e *Event) SplitArgv() {
+	if b := strings.TrimSuffix(e.argvBlock, "\x00"); b != "" {
+		e.Argv = strings.Split(b, "\x00")
 	}
-	return strings.Split(s, "\x00")
+	e.argvBlock = ""
 }

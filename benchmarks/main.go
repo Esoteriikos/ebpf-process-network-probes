@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -83,13 +84,10 @@ func cmdPoll(args []string) error {
 	ctx, cancel := c.Context()
 	defer cancel()
 	st, err := pipeline.Run(ctx, p, pipeline.Config{QueueSize: c.Queue, Policy: pol, Out: out, Metrics: reg})
-	if err != nil {
-		return err
-	}
 	if !c.Quiet {
-		return cli.PrintSummary(st, map[string]any{"scans": p.Scans(), "scan_time_s": p.ScanTime().Seconds(), "interval_ms": interval.Milliseconds()})
+		err = errors.Join(err, cli.PrintSummary(st, map[string]any{"scans": p.Scans(), "scan_time_s": p.ScanTime().Seconds(), "interval_ms": interval.Milliseconds()}))
 	}
-	return nil
+	return err
 }
 
 func cmdLoadgen(args []string) error {
@@ -148,7 +146,7 @@ func addBench(fs *flag.FlagSet, b *benchFlags) {
 	fs.DurationVar(&b.duration, "duration", 5*time.Second, "load duration per rate")
 	fs.DurationVar(&b.settle, "settle", time.Second, "wait before and after load for late events")
 	fs.IntVar(&b.queue, "queue", 65536, "user-space queue capacity")
-	fs.StringVar(&b.policy, "policy", "drop-oldest", "queue policy")
+	fs.StringVar(&b.policy, "policy", "shed-low", "queue policy")
 	fs.StringVar(&b.ring, "ringbuf-bytes", "16MiB", "ring buffer size (ebpf)")
 	fs.StringVar(&b.transport, "transport", "watermark", "watermark, split or single (ebpf)")
 	fs.BoolVar(&b.fixedRecords, "fixed-records", false, "give every event the same record size (ebpf)")

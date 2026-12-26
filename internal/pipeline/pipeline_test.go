@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -90,7 +91,7 @@ func TestRunWritesEveryEventWhenQueueIsLarge(t *testing.T) {
 		`pnp_events_read_total{type="exec"} 500`,
 		`pnp_events_written_total{type="tcp_connect"} 500`,
 		`pnp_kernel_dropped_total{type="exec"} 3`,
-		`pnp_queue_dropped_total{policy="drop-newest"} 0`,
+		`pnp_queue_dropped_total{type="exec"} 0`,
 		"pnp_queue_capacity 4096",
 	} {
 		if !strings.Contains(sb.String(), want) {
@@ -130,3 +131,78 @@ func TestStatsJSONHasSeconds(t *testing.T) {
 		t.Fatalf("json %s", b)
 	}
 }
+
+type failingWriter struct{ left int }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.left -= len(p); w.left < 0 {
+		return 0, errors.New("no space left on device")
+	}
+	return len(p), nil
+}
+
+// endlessSource emits until ctx ends.
+type endlessSource struct{ burstSource }
+
+func (endlessSource) Run(ctx context.Context, emit func(event.Event)) error {
+	for ctx.Err() == nil {
+		emit(event.Event{Type: event.TypeExec})
+		time.Sleep(10 * time.Microsecond)
+	}
+	return nil
+}
+
+func TestRunEndsWhenTheOutputFails(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st, err := Run(ctx, endlessSource{}, Config{Out: &failingWriter{left: 1 << 17}})
+	if err == nil || !strings.Contains(err.Error(), "no space left") {
+		t.Fatalf("err %v", err)
+	}
+	if ctx.Err() != nil || st.Written == 0 {
+		t.Fatalf("ran until the deadline, or wrote nothing (%d)", st.Written)
+	}
+}
+
+type blockedWriter struct{ release chan struct{} }
+
+func (w blockedWriter) Write(p []byte) (int, error) { <-w.release; return len(p), nil }
+
+func TestRunGivesUpOnAStalledOutput(t *testing.T) {
+	w := blockedWriter{make(chan struct{})}
+	defer close(w.release)
+	st, err := Run(context.Background(), burstSource{n: 100}, Config{Out: w, StallLimit: 50 * time.Millisecond})
+	if !errors.Is(err, ErrOutputStalled) {
+		t.Fatalf("err %v", err)
+	}
+	if st.Read["exec"] != 50 {
+		t.Fatalf("totals are missing: %+v", st)
+	}
+}
+
+func TestQueueShedsLowClassesFirst(t *testing.T) {
+	// The writer is held until everything has arrived, so the queue overflows.
+	hold := make(chan struct{})
+	src := sourceFunc(func(emit func(event.Event)) {
+		for i := range 1000 {
+			ty := event.TypeUDPSend
+			if i%100 == 0 {
+				ty = event.TypeExec
+			}
+			emit(event.Event{Type: ty})
+		}
+		close(hold)
+	})
+	st, err := Run(context.Background(), src, Config{QueueSize: 50, Policy: queue.ShedLow, Observe: func(event.Event) { <-hold }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.QueueLost["exec"] != 0 || st.QueueLost["udp_send"] == 0 || st.Written+st.QueueDropped != 1000 {
+		t.Fatalf("lost %v, written %d", st.QueueLost, st.Written)
+	}
+}
+
+type sourceFunc func(emit func(event.Event))
+
+func (f sourceFunc) Run(_ context.Context, emit func(event.Event)) error { f(emit); return nil }
+func (sourceFunc) KernelCounters() (probe.Counters, error)               { return probe.Counters{}, nil }
