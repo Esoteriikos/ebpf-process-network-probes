@@ -1,0 +1,291 @@
+{
+  "date": "2026-12-26T11:25:20Z",
+  "kernel": "7.0.0-1020-azure",
+  "go_version": "go1.25.3",
+  "num_cpu": 4,
+  "held_rates": {
+    "connect": 100,
+    "exec": 100
+  },
+  "udp_rates": [
+    1000,
+    100000
+  ],
+  "round_s": 60,
+  "output_bytes_per_s": 5242880,
+  "extra": {
+    "fixed_argv": false,
+    "fixed_records": false,
+    "ringbuf_bytes": 16777216,
+    "transport": "watermark"
+  },
+  "duration_s": 554.97382006,
+  "generated": {
+    "exec": 54003,
+    "exit": 54003,
+    "fork": 54003,
+    "tcp_accept": 54003,
+    "tcp_connect": 54003,
+    "udp_send": 24299913
+  },
+  "captured": {
+    "exec": 54003,
+    "exit": 54002,
+    "fork": 34712,
+    "tcp_accept": 54003,
+    "tcp_connect": 54003,
+    "udp_send": 5157373
+  },
+  "stats": {
+    "read": {
+      "exec": 54044,
+      "exit": 54074,
+      "fork": 54064,
+      "tcp_accept": 54003,
+      "tcp_connect": 54447,
+      "udp_send": 24299981
+    },
+    "written": 5410894,
+    "queue_dropped": 19159719,
+    "queue_dropped_by_type": {
+      "exec": 0,
+      "exit": 0,
+      "fork": 19291,
+      "tcp_accept": 0,
+      "tcp_connect": 0,
+      "udp_send": 19140428
+    },
+    "queue_capacity": 65536,
+    "queue_policy": "shed-low",
+    "queue_max_depth": 65536,
+    "kernel_submitted": {
+      "exec": 54044,
+      "exit": 54074,
+      "fork": 54064,
+      "tcp_accept": 54003,
+      "tcp_connect": 54447,
+      "udp_send": 24299981
+    },
+    "kernel_dropped": {
+      "exec": 0,
+      "exit": 0,
+      "fork": 0,
+      "tcp_accept": 0,
+      "tcp_connect": 0,
+      "udp_send": 0
+    },
+    "kernel_shed": {
+      "exec": 0,
+      "exit": 0,
+      "fork": 0,
+      "tcp_accept": 0,
+      "tcp_connect": 0,
+      "udp_send": 0
+    },
+    "duration_s": 554.959133455
+  },
+  "peak_rss_bytes": 85667840,
+  "memory_bound_bytes": 201326592,
+  "source_cpu_s": 102.332925,
+  "problems": [],
+  "rounds": [
+    {
+      "at_s": 60.220464822,
+      "udp_rate": 1000,
+      "generated": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 6000,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 60000
+      },
+      "captured": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 6000,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 59998
+      },
+      "rss_bytes": 73895936,
+      "heap_bytes": 25691576
+    },
+    {
+      "at_s": 123.660292628,
+      "udp_rate": 100000,
+      "generated": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 6000,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 5999979
+      },
+      "captured": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 1195,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 1219213
+      },
+      "rss_bytes": 84598784,
+      "heap_bytes": 26463936
+    },
+    {
+      "at_s": 183.896705295,
+      "udp_rate": 1000,
+      "generated": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 6000,
+        "tcp_accept": 6001,
+        "tcp_connect": 6001,
+        "udp_send": 60001
+      },
+      "captured": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 6000,
+        "tcp_accept": 6001,
+        "tcp_connect": 6001,
+        "udp_send": 60001
+      },
+      "rss_bytes": 81199104,
+      "heap_bytes": 25793736
+    },
+    {
+      "at_s": 247.34066595,
+      "udp_rate": 100000,
+      "generated": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 6000,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 5999976
+      },
+      "captured": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 1157,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 1212318
+      },
+      "rss_bytes": 85913600,
+      "heap_bytes": 32965344
+    },
+    {
+      "at_s": 307.585350933,
+      "udp_rate": 1000,
+      "generated": {
+        "exec": 6001,
+        "exit": 6001,
+        "fork": 6001,
+        "tcp_accept": 6001,
+        "tcp_connect": 6001,
+        "udp_send": 60001
+      },
+      "captured": {
+        "exec": 6001,
+        "exit": 6001,
+        "fork": 6001,
+        "tcp_accept": 6001,
+        "tcp_connect": 6001,
+        "udp_send": 60001
+      },
+      "rss_bytes": 81195008,
+      "heap_bytes": 16076648
+    },
+    {
+      "at_s": 371.029827224,
+      "udp_rate": 100000,
+      "generated": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 6000,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 5999975
+      },
+      "captured": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 1181,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 1212988
+      },
+      "rss_bytes": 84340736,
+      "heap_bytes": 19400944
+    },
+    {
+      "at_s": 431.268730372,
+      "udp_rate": 1000,
+      "generated": {
+        "exec": 6001,
+        "exit": 6001,
+        "fork": 6001,
+        "tcp_accept": 6001,
+        "tcp_connect": 6001,
+        "udp_send": 60001
+      },
+      "captured": {
+        "exec": 6001,
+        "exit": 6001,
+        "fork": 6001,
+        "tcp_accept": 6001,
+        "tcp_connect": 6001,
+        "udp_send": 60001
+      },
+      "rss_bytes": 79671296,
+      "heap_bytes": 20565768
+    },
+    {
+      "at_s": 494.765782176,
+      "udp_rate": 100000,
+      "generated": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 6000,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 5999979
+      },
+      "captured": {
+        "exec": 6000,
+        "exit": 6000,
+        "fork": 1176,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 1212852
+      },
+      "rss_bytes": 83980288,
+      "heap_bytes": 24511200
+    },
+    {
+      "at_s": 554.973498983,
+      "udp_rate": 1000,
+      "generated": {
+        "exec": 6001,
+        "exit": 6001,
+        "fork": 6001,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 60001
+      },
+      "captured": {
+        "exec": 6001,
+        "exit": 6000,
+        "fork": 6001,
+        "tcp_accept": 6000,
+        "tcp_connect": 6000,
+        "udp_send": 60001
+      },
+      "rss_bytes": 81252352,
+      "heap_bytes": 24259848
+    }
+  ]
+}

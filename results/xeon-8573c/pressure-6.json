@@ -1,0 +1,292 @@
+{
+  "name": "6. as 4, without watermarks",
+  "date": "2026-12-26T11:35:51Z",
+  "kernel": "7.0.0-1020-azure",
+  "go_version": "go1.25.3",
+  "num_cpu": 4,
+  "source": "ebpf",
+  "queue_policy": "shed-low",
+  "queue_size": 65536,
+  "classes": [
+    "exec",
+    "connect",
+    "udp"
+  ],
+  "held_rates": {
+    "connect": 200,
+    "exec": 200
+  },
+  "output_bytes_per_s": 5242880,
+  "extra": {
+    "fixed_argv": false,
+    "fixed_records": false,
+    "ringbuf_bytes": 65536,
+    "transport": "single"
+  },
+  "rows": [
+    {
+      "source": "ebpf",
+      "rate_per_class": 400000,
+      "duration_s": 5.001665627,
+      "generated": {
+        "ready": true,
+        "pid": 18285,
+        "tcp_port": 39375,
+        "udp_port": 52920,
+        "child_comm": "pnp-child",
+        "exec": 1000,
+        "exec_failed": 0,
+        "connect": 1000,
+        "connect_failed": 0,
+        "udp": 516996,
+        "udp_failed": 0,
+        "duration_s": 5.001665627,
+        "exec_per_s": 199.93339710711533,
+        "connect_per_s": 199.93339710711533,
+        "udp_per_s": 103364.76657079019,
+        "want_exec_rate": 200,
+        "want_connect_rate": 200,
+        "want_udp_rate": 400000,
+        "expected_process_events": 3000,
+        "expected_network_events": 518996
+      },
+      "expected": {
+        "exec": 1000,
+        "exit": 1000,
+        "fork": 1000,
+        "tcp_accept": 1000,
+        "tcp_connect": 1000,
+        "udp_send": 516996
+      },
+      "captured": {
+        "exec": 1000,
+        "exit": 1000,
+        "fork": 309,
+        "tcp_accept": 1000,
+        "tcp_connect": 1000,
+        "udp_send": 158617
+      },
+      "capture_ratio": {
+        "exec": 1,
+        "exit": 1,
+        "fork": 0.309,
+        "tcp_accept": 1,
+        "tcp_connect": 1,
+        "udp_send": 0.3068050816640748
+      },
+      "read_total": 521513,
+      "read_per_s": 54830.89290830989,
+      "kernel_dropped": {
+        "exec": 0,
+        "exit": 0,
+        "fork": 0,
+        "tcp_accept": 0,
+        "tcp_connect": 0,
+        "udp_send": 497
+      },
+      "kernel_dropped_total": 497,
+      "queue_dropped": 358573,
+      "queue_dropped_by_type": {
+        "exec": 0,
+        "exit": 0,
+        "fork": 691,
+        "tcp_accept": 0,
+        "tcp_connect": 0,
+        "udp_send": 357882
+      },
+      "kernel_shed": {
+        "exec": 0,
+        "exit": 0,
+        "fork": 0,
+        "tcp_accept": 0,
+        "tcp_connect": 0,
+        "udp_send": 0
+      },
+      "queue_max_depth": 65536,
+      "source_cpu_s": 1.912091,
+      "window_s": 9.511298692,
+      "extra": {
+        "fixed_argv": false,
+        "fixed_records": false,
+        "ringbuf_bytes": 65536,
+        "transport": "single"
+      }
+    },
+    {
+      "source": "ebpf",
+      "rate_per_class": 400000,
+      "duration_s": 5.001595691,
+      "generated": {
+        "ready": true,
+        "pid": 19301,
+        "tcp_port": 37013,
+        "udp_port": 51225,
+        "child_comm": "pnp-child",
+        "exec": 1000,
+        "exec_failed": 0,
+        "connect": 1000,
+        "connect_failed": 0,
+        "udp": 508192,
+        "udp_failed": 0,
+        "duration_s": 5.001595691,
+        "exec_per_s": 199.93619272333942,
+        "connect_per_s": 199.93619272333942,
+        "udp_per_s": 101605.9736524593,
+        "want_exec_rate": 200,
+        "want_connect_rate": 200,
+        "want_udp_rate": 400000,
+        "expected_process_events": 3000,
+        "expected_network_events": 510192
+      },
+      "expected": {
+        "exec": 1000,
+        "exit": 1000,
+        "fork": 1000,
+        "tcp_accept": 1000,
+        "tcp_connect": 1000,
+        "udp_send": 508192
+      },
+      "captured": {
+        "exec": 1000,
+        "exit": 1000,
+        "fork": 296,
+        "tcp_accept": 1000,
+        "tcp_connect": 1000,
+        "udp_send": 158692
+      },
+      "capture_ratio": {
+        "exec": 1,
+        "exit": 1,
+        "fork": 0.296,
+        "tcp_accept": 1,
+        "tcp_connect": 1,
+        "udp_send": 0.3122678042944399
+      },
+      "read_total": 513204,
+      "read_per_s": 53890.28614409608,
+      "kernel_dropped": {
+        "exec": 0,
+        "exit": 0,
+        "fork": 0,
+        "tcp_accept": 0,
+        "tcp_connect": 0,
+        "udp_send": 0
+      },
+      "kernel_dropped_total": 0,
+      "queue_dropped": 350204,
+      "queue_dropped_by_type": {
+        "exec": 0,
+        "exit": 0,
+        "fork": 704,
+        "tcp_accept": 0,
+        "tcp_connect": 0,
+        "udp_send": 349500
+      },
+      "kernel_shed": {
+        "exec": 0,
+        "exit": 0,
+        "fork": 0,
+        "tcp_accept": 0,
+        "tcp_connect": 0,
+        "udp_send": 0
+      },
+      "queue_max_depth": 65536,
+      "source_cpu_s": 1.871262,
+      "window_s": 9.523126276,
+      "extra": {
+        "fixed_argv": false,
+        "fixed_records": false,
+        "ringbuf_bytes": 65536,
+        "transport": "single"
+      }
+    },
+    {
+      "source": "ebpf",
+      "rate_per_class": 400000,
+      "duration_s": 5.001396007,
+      "generated": {
+        "ready": true,
+        "pid": 20313,
+        "tcp_port": 45203,
+        "udp_port": 58228,
+        "child_comm": "pnp-child",
+        "exec": 1000,
+        "exec_failed": 0,
+        "connect": 1000,
+        "connect_failed": 0,
+        "udp": 515157,
+        "udp_failed": 0,
+        "duration_s": 5.001396007,
+        "exec_per_s": 199.94417530633262,
+        "connect_per_s": 199.94417530633262,
+        "udp_per_s": 103002.64151828439,
+        "want_exec_rate": 200,
+        "want_connect_rate": 200,
+        "want_udp_rate": 400000,
+        "expected_process_events": 3000,
+        "expected_network_events": 517157
+      },
+      "expected": {
+        "exec": 1000,
+        "exit": 1000,
+        "fork": 1000,
+        "tcp_accept": 1000,
+        "tcp_connect": 1000,
+        "udp_send": 515157
+      },
+      "captured": {
+        "exec": 1000,
+        "exit": 1000,
+        "fork": 305,
+        "tcp_accept": 1000,
+        "tcp_connect": 1000,
+        "udp_send": 158420
+      },
+      "capture_ratio": {
+        "exec": 1,
+        "exit": 1,
+        "fork": 0.305,
+        "tcp_accept": 1,
+        "tcp_connect": 1,
+        "udp_send": 0.3075179023093931
+      },
+      "read_total": 520075,
+      "read_per_s": 54691.490306729436,
+      "kernel_dropped": {
+        "exec": 0,
+        "exit": 0,
+        "fork": 0,
+        "tcp_accept": 0,
+        "tcp_connect": 0,
+        "udp_send": 99
+      },
+      "kernel_dropped_total": 99,
+      "queue_dropped": 357333,
+      "queue_dropped_by_type": {
+        "exec": 0,
+        "exit": 0,
+        "fork": 695,
+        "tcp_accept": 0,
+        "tcp_connect": 0,
+        "udp_send": 356638
+      },
+      "kernel_shed": {
+        "exec": 0,
+        "exit": 0,
+        "fork": 0,
+        "tcp_accept": 0,
+        "tcp_connect": 0,
+        "udp_send": 0
+      },
+      "queue_max_depth": 65536,
+      "source_cpu_s": 1.890974,
+      "window_s": 9.509249009,
+      "extra": {
+        "fixed_argv": false,
+        "fixed_records": false,
+        "ringbuf_bytes": 65536,
+        "transport": "single"
+      }
+    }
+  ]
+}
