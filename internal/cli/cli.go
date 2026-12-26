@@ -35,7 +35,7 @@ func (c *Common) Register(fs *flag.FlagSet) {
 	fs.StringVar(&c.Out, "out", "-", "JSONL output: a file path, - for stdout, or none")
 	fs.StringVar(&c.Metrics, "metrics", "", "serve Prometheus metrics at this address, e.g. :9090 (empty disables)")
 	fs.IntVar(&c.Queue, "queue", 65536, "user-space queue capacity in events")
-	fs.StringVar(&c.Policy, "policy", "drop-oldest", "queue policy when full: drop-oldest or drop-newest")
+	fs.StringVar(&c.Policy, "policy", "shed-low", "what a full queue drops: shed-low, drop-oldest or drop-newest")
 	fs.DurationVar(&c.Duration, "duration", 0, "stop after this long (0 runs until interrupted)")
 	fs.BoolVar(&c.Quiet, "quiet", false, "do not print the summary at the end")
 }
@@ -55,14 +55,16 @@ func (c *Common) Output() (io.Writer, func(), error) {
 	return f, func() { f.Close() }, nil
 }
 
-// Context ends on interrupt, SIGTERM or the duration flag.
+// Context ends on interrupt, SIGTERM or the duration flag. After that a second
+// interrupt kills the process, in case the output is stuck.
 func (c *Common) Context() (context.Context, context.CancelFunc) {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
 	if c.Duration > 0 {
-		ctx2, cancel2 := context.WithTimeout(ctx, c.Duration)
-		return ctx2, func() { cancel2(); cancel() }
+		ctx2, cancel := context.WithTimeout(ctx, c.Duration)
+		return ctx2, func() { cancel(); stop() }
 	}
-	return ctx, cancel
+	return ctx, stop
 }
 
 // ServeMetrics serves reg at addr/metrics. An empty addr does nothing.

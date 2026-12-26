@@ -44,6 +44,7 @@ func drain(t *testing.T, tr *probe.Tracer) []event.Event {
 			if err != nil {
 				t.Fatal(err)
 			}
+			e.SplitArgv()
 			out = append(out, e)
 		}
 	}

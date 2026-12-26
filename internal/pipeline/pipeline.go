@@ -6,8 +6,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Esoteriikos/ebpf-process-network-probes/internal/event"
@@ -38,6 +40,9 @@ type Config struct {
 	Observe func(event.Event)
 	// MetricsInterval is how often gauges are refreshed. Zero means 1s.
 	MetricsInterval time.Duration
+	// StallLimit is how long the output may make no progress after the run
+	// ends before Run gives up on what is still queued. Zero means 5s.
+	StallLimit time.Duration
 }
 
 // Stats are the totals for one run.
@@ -46,6 +51,7 @@ type Stats struct {
 	Read          map[string]uint64 `json:"read"`
 	Written       uint64            `json:"written"`
 	QueueDropped  uint64            `json:"queue_dropped"`
+	QueueLost     map[string]uint64 `json:"queue_dropped_by_type"`
 	QueueCapacity int               `json:"queue_capacity"`
 	QueuePolicy   string            `json:"queue_policy"`
 	QueueMaxDepth int               `json:"queue_max_depth"`
@@ -76,7 +82,7 @@ func register(r *metrics.Registry) *gauges {
 		ksub:     r.NewCounterVec("pnp_kernel_submitted_total", "Events the eBPF programs wrote into the ring buffer, by type.", "type"),
 		kdrop:    r.NewCounterVec("pnp_kernel_dropped_total", "Events the eBPF programs dropped because bpf_ringbuf_reserve failed, by type.", "type"),
 		kshed:    r.NewCounterVec("pnp_kernel_shed_total", "Events the eBPF programs refused at the class fill limit, to leave space for higher classes, by type.", "type"),
-		qdrop:    r.NewCounterVec("pnp_queue_dropped_total", "Events dropped by the user-space queue, by policy.", "policy"),
+		qdrop:    r.NewCounterVec("pnp_queue_dropped_total", "Events dropped by the full user-space queue, by type.", "type"),
 		depth:    r.NewGauge("pnp_queue_depth", "Events waiting in the user-space queue."),
 		capacity: r.NewGauge("pnp_queue_capacity", "Capacity of the user-space queue."),
 		eps:      r.NewGauge("pnp_events_per_second", "Events read in the last metrics interval, per second."),
@@ -84,7 +90,30 @@ func register(r *metrics.Registry) *gauges {
 	}
 }
 
-// Run drives src until ctx ends, then drains the queue and returns totals.
+// ErrOutputStalled means the output stopped accepting events, so the ones
+// still queued at the end of the run were not written.
+var ErrOutputStalled = errors.New("output stalled")
+
+// perType is one counter per event type.
+type perType [event.TypeCount]atomic.Uint64
+
+func (c *perType) byName() map[string]uint64 {
+	m := make(map[string]uint64, len(event.Types))
+	for _, ty := range event.Types {
+		m[ty.String()] = c[ty].Load()
+	}
+	return m
+}
+
+func (c *perType) total() (n uint64) {
+	for i := range c {
+		n += c[i].Load()
+	}
+	return n
+}
+
+// Run drives src until ctx ends or the output fails, then writes what is
+// queued and returns totals. The totals are valid even when err is not nil.
 func Run(ctx context.Context, src Source, cfg Config) (Stats, error) {
 	if cfg.QueueSize <= 0 {
 		cfg.QueueSize = 65536
@@ -92,125 +121,48 @@ func Run(ctx context.Context, src Source, cfg Config) (Stats, error) {
 	if cfg.MetricsInterval <= 0 {
 		cfg.MetricsInterval = time.Second
 	}
-	q := queue.New[event.Event](cfg.QueueSize, cfg.Policy)
-	var g *gauges
-	if cfg.Metrics != nil {
-		g = register(cfg.Metrics)
-		g.capacity.Set(float64(q.Cap()))
-		g.up.Set(1)
-		defer g.up.Set(0)
+	if cfg.StallLimit <= 0 {
+		cfg.StallLimit = 5 * time.Second
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-	var mu sync.Mutex
-	read := make([]uint64, event.TypeCount)
-	written := make([]uint64, event.TypeCount)
-
+	q := queue.New(cfg.QueueSize, cfg.Policy, event.Classes, func(e event.Event) int { return e.Type.Class() })
+	var read, written, lost perType
 	start := time.Now()
-	emit := func(e event.Event) {
-		mu.Lock()
-		read[e.Type]++
-		mu.Unlock()
-		if g != nil {
-			g.read.With(e.Type.String()).Add(1)
-		}
-		q.Push(e)
+
+	writerDone := make(chan error, 1)
+	go func() {
+		err := write(q, cfg, &written)
+		cancel() // without an output there is no point in reading on
+		writerDone <- err
+	}()
+
+	var stopMetrics func()
+	if cfg.Metrics != nil {
+		stopMetrics = publish(cfg, src, q, &read, &written, &lost)
 	}
 
-	// Writer goroutine.
-	var wg sync.WaitGroup
-	wg.Add(1)
-	writeErr := make(chan error, 1)
-	go func() {
-		defer wg.Done()
-		var bw *bufio.Writer
-		var enc *json.Encoder
-		if cfg.Out != nil {
-			bw = bufio.NewWriterSize(cfg.Out, 1<<16)
-			enc = json.NewEncoder(bw)
-			enc.SetEscapeHTML(false) // keep && and > in argv readable
+	err := src.Run(ctx, func(e event.Event) {
+		read[e.Type].Add(1)
+		if victim, dropped := q.Push(e); dropped {
+			lost[victim.Type].Add(1)
 		}
-		for {
-			e, ok := q.Pop()
-			if !ok {
-				break
-			}
-			if enc != nil {
-				if err := enc.Encode(e); err != nil {
-					select {
-					case writeErr <- err:
-					default:
-					}
-				}
-				if q.Len() == 0 {
-					_ = bw.Flush()
-				}
-			}
-			mu.Lock()
-			written[e.Type]++
-			mu.Unlock()
-			if g != nil {
-				g.written.With(e.Type.String()).Add(1)
-			}
-			if cfg.Observe != nil {
-				cfg.Observe(e)
-			}
-		}
-		if bw != nil {
-			_ = bw.Flush()
-		}
-	}()
-
-	// Gauge refresher.
-	refreshCtx, stopRefresh := context.WithCancel(context.Background())
-	refreshDone := make(chan struct{})
-	go func() {
-		defer close(refreshDone)
-		if g == nil {
-			return
-		}
-		tick := time.NewTicker(cfg.MetricsInterval)
-		defer tick.Stop()
-		var last uint64
-		lastT := time.Now()
-		for {
-			select {
-			case <-refreshCtx.Done():
-				return
-			case now := <-tick.C:
-				mu.Lock()
-				var total uint64
-				for _, n := range read {
-					total += n
-				}
-				mu.Unlock()
-				dt := now.Sub(lastT).Seconds()
-				if dt > 0 {
-					g.eps.Set(float64(total-last) / dt)
-				}
-				last, lastT = total, now
-				g.depth.Set(float64(q.Len()))
-				g.qdrop.Set(q.Policy().String(), q.Dropped())
-				if kc, err := src.KernelCounters(); err == nil {
-					for _, ty := range event.Types {
-						g.ksub.Set(ty.String(), kc.Submitted[ty])
-						g.kdrop.Set(ty.String(), kc.Dropped[ty])
-						g.kshed.Set(ty.String(), kc.Shed[ty])
-					}
-				}
-			}
-		}
-	}()
-
-	runErr := src.Run(ctx, emit)
+	})
 	q.Close()
-	wg.Wait()
-	stopRefresh()
-	<-refreshDone
+	if werr := waitForWriter(writerDone, &written, cfg.StallLimit); werr != nil {
+		err = werr
+	}
+	if stopMetrics != nil {
+		stopMetrics()
+	}
 
 	st := Stats{
 		Duration:      time.Since(start),
-		Read:          map[string]uint64{},
-		QueueDropped:  q.Dropped(),
+		Read:          read.byName(),
+		Written:       written.total(),
+		QueueDropped:  lost.total(),
+		QueueLost:     lost.byName(),
 		QueueCapacity: q.Cap(),
 		QueuePolicy:   q.Policy().String(),
 		QueueMaxDepth: q.MaxLen(),
@@ -218,39 +170,116 @@ func Run(ctx context.Context, src Source, cfg Config) (Stats, error) {
 		KernelDropped: map[string]uint64{},
 		KernelShed:    map[string]uint64{},
 	}
-	mu.Lock()
-	for _, ty := range event.Types {
-		st.Read[ty.String()] = read[ty]
-		st.Written += written[ty]
-	}
-	mu.Unlock()
-	if kc, err := src.KernelCounters(); err == nil {
+	if kc, kerr := src.KernelCounters(); kerr == nil {
 		st.Kernel = kc
 		for _, ty := range event.Types {
 			st.KernelSubmit[ty.String()] = kc.Submitted[ty]
 			st.KernelDropped[ty.String()] = kc.Dropped[ty]
 			st.KernelShed[ty.String()] = kc.Shed[ty]
 		}
-		if g != nil {
-			for _, ty := range event.Types {
-				g.ksub.Set(ty.String(), kc.Submitted[ty])
-				g.kdrop.Set(ty.String(), kc.Dropped[ty])
-				g.kshed.Set(ty.String(), kc.Shed[ty])
+	}
+	return st, err
+}
+
+// write moves events from the queue to the output until the queue is closed
+// and empty or a write fails.
+func write(q *queue.Queue[event.Event], cfg Config, written *perType) error {
+	var bw *bufio.Writer
+	var enc *json.Encoder
+	if cfg.Out != nil {
+		bw = bufio.NewWriterSize(cfg.Out, 1<<16)
+		enc = json.NewEncoder(bw)
+		enc.SetEscapeHTML(false) // keep && and > in argv readable
+	}
+	for {
+		e, ok := q.Pop()
+		if !ok {
+			break
+		}
+		e.SplitArgv()
+		if enc != nil {
+			err := enc.Encode(e)
+			if err == nil && q.Len() == 0 {
+				err = bw.Flush()
+			}
+			if err != nil {
+				return fmt.Errorf("write events: %w", err)
+			}
+		}
+		written[e.Type].Add(1)
+		if cfg.Observe != nil {
+			cfg.Observe(e)
+		}
+	}
+	if bw != nil {
+		if err := bw.Flush(); err != nil {
+			return fmt.Errorf("write events: %w", err)
+		}
+	}
+	return nil
+}
+
+// waitForWriter waits as long as the writer makes progress.
+func waitForWriter(done <-chan error, written *perType, limit time.Duration) error {
+	for last := written.total(); ; {
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(limit):
+		}
+		now := written.total()
+		if now == last {
+			return fmt.Errorf("%w for %s", ErrOutputStalled, limit)
+		}
+		last = now
+	}
+}
+
+// publish keeps the metrics current until the returned function is called.
+func publish(cfg Config, src Source, q *queue.Queue[event.Event], read, written, lost *perType) (stop func()) {
+	g := register(cfg.Metrics)
+	g.capacity.Set(float64(q.Cap()))
+	g.up.Set(1)
+	refresh := func() {
+		g.depth.Set(float64(q.Len()))
+		kc, err := src.KernelCounters()
+		for _, ty := range event.Types {
+			name := ty.String()
+			g.read.Set(name, read[ty].Load())
+			g.written.Set(name, written[ty].Load())
+			g.qdrop.Set(name, lost[ty].Load())
+			if err == nil {
+				g.ksub.Set(name, kc.Submitted[ty])
+				g.kdrop.Set(name, kc.Dropped[ty])
+				g.kshed.Set(name, kc.Shed[ty])
 			}
 		}
 	}
-	if g != nil {
-		g.qdrop.Set(q.Policy().String(), q.Dropped())
-		g.depth.Set(0)
-	}
-	select {
-	case err := <-writeErr:
-		if runErr == nil {
-			runErr = err
+	refresh()
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(cfg.MetricsInterval)
+		defer tick.Stop()
+		last, lastAt := read.total(), time.Now()
+		for {
+			select {
+			case <-quit:
+				return
+			case now := <-tick.C:
+				refresh()
+				total := read.total()
+				g.eps.Set(float64(total-last) / now.Sub(lastAt).Seconds())
+				last, lastAt = total, now
+			}
 		}
-	default:
+	}()
+	return func() {
+		close(quit)
+		<-done
+		refresh()
+		g.up.Set(0)
 	}
-	return st, runErr
 }
 
 // TracerSource adapts a probe.Tracer to Source.
