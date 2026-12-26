@@ -3,6 +3,12 @@
 name: benchmark
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: What to measure
+        type: choice
+        options: [benchmark, pressure]
+        default: benchmark
 
 permissions:
   contents: read
@@ -18,7 +24,6 @@ jobs:
           go-version-file: go.mod
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev
       - run: make all
-      - run: make benchmark
+      - run: make ${{ inputs.target }}
       - run: grep -m1 'model name' /proc/cpuinfo && nproc && free -m && uname -r
-      - run: tail -n +1 results/*.json
-      - run: ./bin/benchmarks table results/*.json
+      - run: git status --short results && tail -n +1 $(git ls-files -mo results/*.json)

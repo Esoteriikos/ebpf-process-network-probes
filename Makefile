@@ -1,4 +1,4 @@
-.PHONY: all generate build test integration benchmark image container-integration
+.PHONY: all generate build test integration benchmark pressure image container-integration
 
 all: generate build
 
@@ -31,6 +31,18 @@ benchmark: build
 	$(FLOOD) --ringbuf-bytes 16MiB --out results/udp-probes-16MiB.json
 	$(FLOOD) --ringbuf-bytes 64KiB --out results/udp-probes-64KiB.json
 	./bin/benchmarks table results/*.json
+
+# A UDP flood into a small ring buffer and a slow output, while programs run
+# and connect at a steady rate. Each configuration changes one thing.
+PRESSURE = sudo ./bin/benchmarks run --source ebpf --rates 400000 --hold exec=200,connect=200 --ringbuf-bytes 64KiB --output-rate 5MiB --repeat $(REPEAT) --duration 5s
+pressure: build
+	$(PRESSURE) --transport single --policy drop-oldest --fixed-records --name "1. one ring, fixed records, drop-oldest" --out results/pressure-1.json
+	$(PRESSURE) --transport single --policy drop-oldest --name "2. and compact records" --out results/pressure-2.json
+	$(PRESSURE) --transport watermark --policy drop-oldest --name "3. and watermarks" --out results/pressure-3.json
+	$(PRESSURE) --transport watermark --policy shed-low --name "4. and shed-low queue" --out results/pressure-4.json
+	$(PRESSURE) --transport split --policy shed-low --name "5. as 4, with a ring per class" --out results/pressure-5.json
+	$(PRESSURE) --transport single --policy shed-low --name "6. as 4, without watermarks" --out results/pressure-6.json
+	./bin/benchmarks table results/pressure-*.json
 
 # The same tests in a container, for machines without clang or Go.
 image:

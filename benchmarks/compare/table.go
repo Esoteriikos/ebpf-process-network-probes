@@ -64,6 +64,9 @@ func Table(w io.Writer, reps []Report) error {
 
 // Label names the source and the setting that matters most for it.
 func (r Report) Label() string {
+	if r.Name != "" {
+		return r.Name
+	}
 	if ms, ok := r.Extra["interval_ms"]; ok {
 		return fmt.Sprintf("poller, %v ms", ms)
 	}

@@ -3,6 +3,7 @@ package compare
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Esoteriikos/ebpf-process-network-probes/benchmarks/loadgen"
 )
@@ -23,5 +24,19 @@ func TestTableTakesMedianOfRepeats(t *testing.T) {
 	want := "| poller, 10 ms | 100 | 400 | 50.0% | | 0.0% | | | | 3 | 0 | 25.0% |"
 	if !strings.Contains(sb.String(), want) {
 		t.Fatalf("got\n%s\nwant row\n%s", sb.String(), want)
+	}
+}
+
+func TestPacedWriterKeepsItsSpeed(t *testing.T) {
+	w := &pacedWriter{rate: 1 << 20}
+	start := time.Now()
+	for range 10 {
+		if _, err := w.Write(make([]byte, 10<<10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 100 KiB at 1 MiB/s is just under 98 ms. A busy machine can be slower.
+	if d := time.Since(start); d < 95*time.Millisecond {
+		t.Fatalf("took %s", d)
 	}
 }
