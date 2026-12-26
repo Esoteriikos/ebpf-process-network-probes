@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -55,7 +56,7 @@ type sockInfo struct {
 type Poller struct {
 	cfg    Config
 	procs  map[procKey]procInfo
-	socks  map[string]struct{} // tuple key -> seen
+	socks  map[string]struct{} // address pair as written in /proc/net -> seen
 	scans  atomic.Uint64
 	scanNs atomic.Int64 // total time spent scanning
 }
@@ -115,12 +116,19 @@ func (p *Poller) Scan(emit func(event.Event)) error {
 }
 
 func (p *Poller) scanProcs(now time.Time, emit func(event.Event)) error {
-	entries, err := os.ReadDir(p.cfg.ProcRoot)
+	dir, err := os.Open(p.cfg.ProcRoot)
+	if err != nil {
+		return err
+	}
+	entries, err := dir.ReadDir(-1) // unlike os.ReadDir, keeps the kernel's order
+	dir.Close()
 	if err != nil {
 		return err
 	}
 	seen := make(map[procKey]struct{}, len(entries))
-	for _, de := range entries {
+	// Highest pid first: /proc lists pids in ascending order, and the newest
+	// processes are the ones most likely to be gone by the end of the scan.
+	for _, de := range slices.Backward(entries) {
 		pid64, err := strconv.ParseUint(de.Name(), 10, 32)
 		if err != nil {
 			continue
@@ -229,43 +237,56 @@ func readCmdline(path string) []string {
 const (
 	tcpEstablished = 1
 	tcpListen      = 10
-	tcpClose       = 7
 )
 
 func (p *Poller) scanSockets(now time.Time, emit func(event.Event)) error {
-	var all []sockInfo
+	seen := make(map[string]struct{}, len(p.socks))
 	listen := map[uint16]bool{}
+	var fresh []sockInfo
 	for _, name := range []string{"tcp", "tcp6"} {
-		socks, err := readProcNet(filepath.Join(p.cfg.ProcRoot, "net", name), name == "tcp6")
+		v6 := name == "tcp6"
+		b, err := os.ReadFile(filepath.Join(p.cfg.ProcRoot, "net", name))
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
 			return err
 		}
-		for _, s := range socks {
+		_, b, _ = bytes.Cut(b, []byte("\n")) // header
+		for line := range bytes.Lines(b) {
+			// "  sl: local remote st ...". The two addresses identify the
+			// socket, so one already seen costs a map lookup and no parsing.
+			_, rest, ok := bytes.Cut(line, []byte(": "))
+			i := bytes.IndexByte(rest, ' ')
+			if !ok || i < 0 || len(rest) < 2*i+4 {
+				continue
+			}
+			key, state := rest[:2*i+1], string(rest[2*i+2:2*i+4])
+			if state == "07" { // closed
+				continue
+			}
+			if _, known := p.socks[string(key)]; known && state != "0A" {
+				seen[string(key)] = struct{}{}
+				continue
+			}
+			s, ok := parseProcNetLine(string(line), v6)
+			if !ok {
+				continue
+			}
 			if s.state == tcpListen {
 				listen[s.lport] = true
 				continue
 			}
-			all = append(all, s)
+			seen[string(key)] = struct{}{}
+			fresh = append(fresh, s)
 		}
 	}
-	seen := make(map[string]struct{}, len(all))
+	p.socks = seen
+	if emit == nil {
+		return nil
+	}
 	var pidOf map[uint64]uint32
-	for _, s := range all {
-		if s.state == tcpClose {
-			continue
-		}
-		key := s.family + "|" + s.local + ":" + strconv.Itoa(int(s.lport)) + ">" + s.remote + ":" + strconv.Itoa(int(s.rport))
-		seen[key] = struct{}{}
-		if _, known := p.socks[key]; known {
-			continue
-		}
-		p.socks[key] = struct{}{}
-		if emit == nil {
-			continue
-		}
+	for _, s := range fresh {
 		ty := event.TypeTCPConnect
 		if listen[s.lport] {
 			ty = event.TypeTCPAccept
@@ -286,11 +307,6 @@ func (p *Poller) scanSockets(now time.Time, emit func(event.Event)) error {
 			}
 		}
 		emit(e)
-	}
-	for key := range p.socks {
-		if _, ok := seen[key]; !ok {
-			delete(p.socks, key)
-		}
 	}
 	return nil
 }
@@ -335,30 +351,6 @@ func (p *Poller) socketOwners() map[uint64]uint32 {
 		}
 	}
 	return out
-}
-
-// readProcNet parses /proc/net/tcp or tcp6.
-func readProcNet(path string, v6 bool) ([]sockInfo, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var out []sockInfo
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<16), 1<<20)
-	first := true
-	for sc.Scan() {
-		if first {
-			first = false
-			continue
-		}
-		s, ok := parseProcNetLine(sc.Text(), v6)
-		if ok {
-			out = append(out, s)
-		}
-	}
-	return out, sc.Err()
 }
 
 // parseProcNetLine decodes one line such as

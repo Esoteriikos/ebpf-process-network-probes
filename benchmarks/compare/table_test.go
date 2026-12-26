@@ -10,6 +10,7 @@ import (
 func TestTableTakesMedianOfRepeats(t *testing.T) {
 	row := func(exec float64, drops uint64) Row {
 		return Row{Rate: 100, DurationS: 2, WindowS: 4, CPUSeconds: 1, KernelDrops: drops,
+			Expected:     map[string]uint64{"exec": 200, "fork": 200},
 			CaptureRatio: map[string]float64{"exec": exec},
 			Generated:    loadgen.Result{ProcessEvents: 600, NetworkEvents: 200}}
 	}
@@ -19,7 +20,7 @@ func TestTableTakesMedianOfRepeats(t *testing.T) {
 	if err := Table(&sb, []Report{rep}); err != nil {
 		t.Fatal(err)
 	}
-	want := "| poller, 10 ms | 100 | 400 | 50.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 3 | 0 | 25.0% |"
+	want := "| poller, 10 ms | 100 | 400 | 50.0% | | 0.0% | | | | 3 | 0 | 25.0% |"
 	if !strings.Contains(sb.String(), want) {
 		t.Fatalf("got\n%s\nwant row\n%s", sb.String(), want)
 	}
