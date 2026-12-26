@@ -60,7 +60,7 @@ If a probe cannot attach, the rest still run and the startup line names the one 
 
 ## Results
 
-Measured on GitHub-hosted Linux runners: Ubuntu 24.04, 4 CPUs, 16 GB, kernel 7.0, Go 1.25.3. Each number in the first three tables is the median of three 5-second runs.
+Measured on GitHub-hosted Linux runners: Ubuntu 24.04, 4 CPUs, 16 GB, kernel 7.0, Go 1.25.3. Each number in the first three tables is the median of three 5-second runs. Reader CPU is the time used by the user-space process.
 
 **Exec and connect events survive a flood.** UDP datagrams flood a 64 KiB ring buffer and an output that accepts only 5 MiB per second, while 200 programs start and 200 connections open every second. With priorities, every one of those was kept on all three machines. "Before" is one plain ring buffer with fixed-size records and a queue that drops the oldest event. `make pressure`, commits `21c0699` and `2d4d09e`:
 
@@ -81,7 +81,7 @@ Measured on GitHub-hosted Linux runners: Ubuntu 24.04, 4 CPUs, 16 GB, kernel 7.0
 | 12,000 | poller, 10 ms | 0.1% | 0.1% | not visible | 17.3% | 71.9% | not visible | 106.5% |
 | 12,000 | probes, 16 MiB ring | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 15.5% |
 
-**263,100 datagrams per second with no loss.** UDP sends only, as fast as each machine could send them, with the default 16 MiB ring buffer. `make benchmark`:
+**263,100 datagrams per second with no loss.** UDP sends only, as fast as each machine could send them, with the default 16 MiB ring buffer. Commit `106b238` is the first version, before priorities. `make benchmark`:
 
 | CPU | Datagrams sent per second | Captured | Reader CPU | Commit |
 |---|---|---|---|---|
@@ -91,7 +91,7 @@ Measured on GitHub-hosted Linux runners: Ubuntu 24.04, 4 CPUs, 16 GB, kernel 7.0
 
 **Steady over time.** In a soak of 9 minutes that alternates between quiet and flood every minute, 24,570,613 events were read, all 54,003 execs and 54,003 connects were captured, and memory peaked at 82 MiB of the 192 MiB it may use. `make soak SOAK=10m` on an Intel Xeon Platinum 8573C, commit `036eb3f`.
 
-The full tables, the command for each row and the trade-offs are in [docs/writeup.md](docs/writeup.md). The raw data is in [results/](results/), and [docs/runbook.md](docs/runbook.md) lists every measurement command.
+The full tables, the command for each and the design choices are in [docs/writeup.md](docs/writeup.md). The raw data is in [results/](results/), and [docs/runbook.md](docs/runbook.md) lists every measurement command.
 
 ## Design
 
