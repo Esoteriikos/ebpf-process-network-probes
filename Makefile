@@ -1,4 +1,4 @@
-.PHONY: all generate build test integration benchmark pressure soak image container-integration
+.PHONY: all generate build test integration kernel-test benchmark pressure soak image container-integration
 
 all: generate build
 
@@ -16,6 +16,12 @@ test:
 # Loads the probes into the running kernel, so the test binaries run as root.
 integration:
 	go test -tags integration -exec sudo -p 1 -count=1 -timeout 3m -v ./...
+
+# The same tests on another kernel, in a virtual machine. Needs vimto and QEMU.
+KERNEL ?= stable
+kernel-test:
+	vimto -kernel ghcr.io/cilium/ci-kernels:$(KERNEL) -sudo -memory size=2G -smp cpus=2 -- \
+	  go test -tags integration -p 1 -count=1 -timeout 5m -v ./...
 
 # Level of load, runs per rate and seconds per run. The sources run one at a time.
 RATES ?= 100,500,1000,2000
