@@ -256,11 +256,11 @@ const drainLimit = 5 * time.Second
 
 // Run reads the ring buffer until ctx is done, then drains what is left.
 func (s TracerSource) Run(ctx context.Context, emit func(event.Event)) error {
-	stop := context.AfterFunc(ctx, func() {
-		s.T.SetDeadline(time.Now().Add(drainLimit))
-		_ = s.T.Flush()
-	})
+	// Flush is the only reader call that is safe while Read blocks: the
+	// others wait for the lock Read holds.
+	stop := context.AfterFunc(ctx, func() { _ = s.T.Flush() })
 	defer stop()
+	var drainUntil time.Time
 	for {
 		e, err := s.T.Read()
 		if err != nil {
@@ -270,6 +270,14 @@ func (s TracerSource) Run(ctx context.Context, emit func(event.Event)) error {
 			return err
 		}
 		emit(e)
+		if ctx.Err() == nil {
+			continue
+		}
+		if now := time.Now(); drainUntil.IsZero() {
+			drainUntil = now.Add(drainLimit)
+		} else if now.After(drainUntil) {
+			return nil
+		}
 	}
 }
 

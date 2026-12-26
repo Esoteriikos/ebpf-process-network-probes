@@ -132,7 +132,7 @@ func (t *Tracer) Read() (event.Event, error) {
 	return e, nil
 }
 
-// SetDeadline bounds the next Read.
+// SetDeadline bounds later Reads. It blocks while a Read is in progress.
 func (t *Tracer) SetDeadline(d time.Time) { t.rd.SetDeadline(d) }
 
 // Flush makes Read return everything already in the ring buffer and then an

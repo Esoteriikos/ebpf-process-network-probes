@@ -229,3 +229,24 @@ func TestQueueDropsUnderSlowWriter(t *testing.T) {
 		})
 	}
 }
+
+// Cancelling must end a run even when no event ever arrives to wake the reader.
+func TestCancelStopsAnIdleRun(t *testing.T) {
+	tr := open(t, probe.Options{Probes: map[probe.Name]bool{probe.TCPAccept: true}})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := Run(ctx, TracerSource{T: tr}, Config{})
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond) // let Read block
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not stop within 5s of cancel")
+	}
+}
