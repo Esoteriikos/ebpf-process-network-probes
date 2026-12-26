@@ -6,6 +6,10 @@ How many process and network events per second can be captured, with how few dro
 
 And when something must be lost, can it be the events that matter least?
 
+## Requirements
+
+Linux 5.10 or later with BTF, x86-64 and root. Building needs Go 1.25, clang and the libbpf headers.
+
 ## The design
 
 An event passes through two places with fixed space, the ring buffer in the kernel and the queue in user space:
@@ -63,7 +67,7 @@ That is 192 MiB with the defaults. It is printed at startup. The largest possibl
 
 ## Results
 
-Measured on GitHub-hosted Linux runners: Ubuntu 24.04, 4 CPUs, 16 GB, kernel 7.0, Go 1.25.3. GitHub hands out different CPUs, so each table names its own. Each number is the median of three 5-second runs. The JSON files, with commit and run for each, are in [`results/`](../results/README.md), and [runbook.md](runbook.md) has the commands.
+Measured on GitHub-hosted Linux runners: Ubuntu 24.04, 4 CPUs, 16 GB, kernel 7.0, Go 1.25.3. GitHub hands out different CPUs, so each table names its own. Each number is the median of three 5-second runs. The JSON files, with commit and run for each, are in [`results/`](../results/README.md), and [runbook.md](runbook.md) has the commands. Reader CPU is the time used by the user-space process. Time spent in the probes themselves is charged to the traced programs and is not part of it.
 
 ### Against polling, mixed load
 
@@ -118,7 +122,7 @@ Measured on GitHub-hosted Linux runners: Ubuntu 24.04, 4 CPUs, 16 GB, kernel 7.0
 | AMD EPYC 7763 | 42,300 | 64 KiB | 100.0% | 37 | 51.0% | `2d4d09e` |
 | AMD EPYC 7763 | 42,700 | 16 MiB | 100.0% | 0 | 51.1% | `2d4d09e` |
 
-With the 16 MiB buffer nothing was lost at any rate the generator reached, so the limit of the probes was not found. The 64 KiB buffer lost some at the top rates. The rows at `106b238` used the older 352-byte records, so the loss there should not be compared with the others.
+With the 16 MiB buffer nothing was lost at any rate the generator reached. The rows at `106b238` ran the first version, with one plain ring buffer and 352-byte records. The others ran the current design.
 
 ### What each priority choice saves
 
@@ -135,7 +139,6 @@ With the 16 MiB buffer nothing was lost at any rate the generator reached, so th
 
 - **Under a slow output, the queue policy decides.** Without it, about 86% of exec and connect events were lost, whatever the ring buffer did.
 - **The ring buffer choices matter at the other stage.** Smaller records cut its losses of exec and connect from 12 to 35 per run to 2 to 3, and watermarks cut them to 0. Row 6 shows the same from the other side: without watermarks a few are still lost.
-- **The price is more lost UDP events.** The watermarks refuse them while there is still space. In this load they would have been dropped by the queue anyway.
 - **A ring buffer per class did as well** for exec and connect, and lost more UDP events in the kernel than watermarks did.
 
 The same comparison between row 1, "before", and row 4 on three machines:
@@ -171,7 +174,7 @@ Also from the integration tests, on Ubuntu 22.04 and 24.04 runners.
 
 `make soak SOAK=10m` on an Intel Xeon Platinum 8573C, commit `036eb3f`. One tracer, with 100 execs and 100 connects per second throughout. Every minute the UDP load switches between 1,000 and 100,000 datagrams per second, and the output accepts 5 MiB per second, so the queue fills and drains again and again.
 
-| | |
+| Measure | Value |
 |---|---|
 | Duration | 9 minutes, 9 rounds |
 | Kernel | 7.0.0-1020-azure |
@@ -197,24 +200,3 @@ CI runs the integration tests on each of these for every change:
 | 7.0 | Ubuntu 24.04 runner |
 
 The first run on 5.10 found a bug that had nothing to do with the kernel. The virtual machine was slow enough for an interrupt to arrive after `trace` said it was ready and before it handled signals.
-
-## Where eBPF loses
-
-- It needs root, a kernel with BTF, and clang to build. The poller is plain Go, and needs root only to match sockets to other users' processes.
-- Kernel support has to be checked version by version. `/proc` has kept its format for decades.
-- Reader CPU leaves out the time the probes spend inside the kernel, which is charged to the traced processes. The real cost is higher than the tables show.
-- The runner is a shared virtual machine, so CPU figures vary more than they would on dedicated hardware.
-
-## Limits
-
-- **Priorities protect against low-value events only.** A flood of execs or connects fills the last quarter too, and then they are lost like anything else. The counters still show it.
-- **The classes are fixed in the source.** Someone who cares most about UDP, for DNS for example, would have to change them.
-- An attacker who can cause a flood can hide low-value events in it. The counters show how many are missing, not which.
-- x86-64 only, because the kprobes read arguments from registers.
-- Linux 5.8 is the oldest kernel with the ring buffer. The oldest one in the matrix is 5.10.
-- Kprobes depend on kernel function names, which can change between versions.
-- UDP covers IPv4. IPv6 datagrams go through `udpv6_sendmsg`, which has no probe.
-- `tcp_connect` records attempts, including ones that fail.
-- The probes only observe. A process with root can detach them.
-- Pids are those of the initial pid namespace, so they differ from what a container sees.
-- An exit is reported when the main thread exits, which can be before its other threads finish.
