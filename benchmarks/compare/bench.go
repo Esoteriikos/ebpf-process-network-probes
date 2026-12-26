@@ -137,6 +137,8 @@ func (c *counters) start(r loadgen.Ready, pid uint32) {
 			break
 		}
 	}
+	// Let the events of the generator's warm-up exec pass uncounted.
+	time.Sleep(200 * time.Millisecond)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.parent == 0 {

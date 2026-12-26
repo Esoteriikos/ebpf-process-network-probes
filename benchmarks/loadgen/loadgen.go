@@ -106,6 +106,12 @@ func New(cfg Config) (*Generator, error) {
 				return nil, err
 			}
 		}
+		// The first exec in a Go process also forks once to check that the
+		// kernel supports pidfds. Do it now, so the load is one fork per exec.
+		if err := exec.Command(g.child).Run(); err != nil {
+			g.Close()
+			return nil, fmt.Errorf("run child: %w", err)
+		}
 	}
 	return g, nil
 }
