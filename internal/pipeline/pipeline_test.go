@@ -29,7 +29,7 @@ func (f burstSource) Run(ctx context.Context, emit func(event.Event)) error {
 		if i%2 == 1 {
 			ty = event.TypeTCPConnect
 		}
-		emit(event.Event{Time: time.Unix(0, int64(i)), Type: ty, Source: "test", PID: uint32(i), Comm: "test"})
+		emit(event.Event{Time: time.Unix(0, int64(i)), Type: ty, Source: "test", PID: uint32(i), Comm: "test", Argv: []string{"a && b > c"}})
 	}
 	if f.pause > 0 {
 		time.Sleep(f.pause)
@@ -66,6 +66,9 @@ func TestRunWritesEveryEventWhenQueueIsLarge(t *testing.T) {
 		t.Fatalf("kernel counters not carried: %v %v", st.KernelSubmit, st.KernelDropped)
 	}
 
+	if !strings.Contains(out.String(), `"a && b > c"`) {
+		t.Fatalf("argv was escaped: %.200s", out.String())
+	}
 	lines := 0
 	sc := bufio.NewScanner(&out)
 	for sc.Scan() {
