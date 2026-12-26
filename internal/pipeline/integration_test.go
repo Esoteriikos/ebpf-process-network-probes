@@ -17,6 +17,12 @@ import (
 	"github.com/Esoteriikos/ebpf-process-network-probes/internal/queue"
 )
 
+func TestMain(m *testing.M) {
+	b, _ := os.ReadFile("/proc/sys/kernel/osrelease")
+	fmt.Printf("kernel %s", b)
+	os.Exit(m.Run())
+}
+
 func open(t *testing.T, opts probe.Options) *probe.Tracer {
 	t.Helper()
 	opts.Strict = true
