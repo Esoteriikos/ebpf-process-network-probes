@@ -19,3 +19,7 @@ models/
 *.gguf
 .DS_Store
 Thumbs.db
+bin/
+# Built from bpf/ by make generate
+internal/probe/probes_*.go
+internal/probe/probes_*.o

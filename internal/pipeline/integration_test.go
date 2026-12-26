@@ -1,0 +1,231 @@
+//go:build linux && integration
+
+package pipeline
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/Esoteriikos/ebpf-process-network-probes/internal/event"
+	"github.com/Esoteriikos/ebpf-process-network-probes/internal/probe"
+	"github.com/Esoteriikos/ebpf-process-network-probes/internal/queue"
+)
+
+func open(t *testing.T, opts probe.Options) *probe.Tracer {
+	t.Helper()
+	opts.Strict = true
+	tr, err := probe.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	return tr
+}
+
+// drain returns everything in the ring buffer.
+func drain(t *testing.T, tr *probe.Tracer) []event.Event {
+	t.Helper()
+	tr.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	var out []event.Event
+	for {
+		e, err := tr.Read()
+		if probe.IsDone(err) {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+}
+
+func find(events []event.Event, match func(event.Event) bool) *event.Event {
+	if i := slices.IndexFunc(events, match); i >= 0 {
+		return &events[i]
+	}
+	return nil
+}
+
+func TestProcessEventFields(t *testing.T) {
+	tr := open(t, probe.Options{})
+	id := fmt.Sprintf("fields-%d", time.Now().UnixNano())
+	long := id + string(slices.Repeat([]byte("x"), event.ArgvMax))
+	_ = exec.Command("/bin/sh", "-c", "exit 3", id).Run()
+	_ = exec.Command("/bin/sh", "-c", "kill -9 $$", id+"-killed").Run()
+	_ = exec.Command("/bin/true", long).Run()
+	events := drain(t, tr)
+
+	execOf := func(arg string) *event.Event {
+		e := find(events, func(e event.Event) bool { return e.Type == event.TypeExec && slices.Contains(e.Argv, arg) })
+		if e == nil {
+			t.Fatalf("no exec event with argument %q", arg)
+		}
+		return e
+	}
+	exitOf := func(pid uint32) *event.Event {
+		e := find(events, func(e event.Event) bool { return e.Type == event.TypeExit && e.PID == pid })
+		if e == nil {
+			t.Fatalf("no exit event for pid %d", pid)
+		}
+		return e
+	}
+
+	ex := execOf(id)
+	if want := []string{"/bin/sh", "-c", "exit 3", id}; !slices.Equal(ex.Argv, want) || ex.Comm != "sh" || ex.UID != uint32(os.Getuid()) || ex.ArgvTruncated {
+		t.Errorf("exec event: %+v", ex)
+	}
+	if d := time.Since(ex.Time); d < 0 || d > time.Minute {
+		t.Errorf("exec time is %s ago", d)
+	}
+	if x := exitOf(ex.PID); *x.ExitCode != 3 || x.Signal != 0 || x.PPID != ex.PPID {
+		t.Errorf("exit event: %+v code %d", x, *x.ExitCode)
+	}
+	if f := find(events, func(e event.Event) bool { return e.Type == event.TypeFork && e.PID == ex.PID }); f == nil || f.PPID != ex.PPID {
+		t.Errorf("fork event for pid %d: %+v", ex.PID, f)
+	}
+	if x := exitOf(execOf(id + "-killed").PID); x.Signal != 9 {
+		t.Errorf("killed process: %+v", x)
+	}
+	if e := find(events, func(e event.Event) bool { return e.Type == event.TypeExec && e.ArgvTruncated && e.PPID == ex.PPID }); e == nil {
+		t.Error("long argv was not marked truncated")
+	}
+}
+
+func TestNetworkEventFields(t *testing.T) {
+	tr := open(t, probe.Options{})
+	for _, addr := range []string{"127.0.0.1", "::1"} {
+		ln, err := net.Listen("tcp", net.JoinHostPort(addr, "0"))
+		if err != nil {
+			t.Logf("skipping %s: %v", addr, err)
+			continue
+		}
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cli, srv := c.LocalAddr().(*net.TCPAddr), ln.Addr().(*net.TCPAddr)
+		s.Close()
+		c.Close()
+		ln.Close()
+		events := drain(t, tr)
+		has := func(ty event.Type, sport, dport int) {
+			e := find(events, func(e event.Event) bool {
+				return e.Type == ty && int(e.SPort) == sport && int(e.DPort) == dport
+			})
+			if e == nil || e.SAddr != addr || e.DAddr != addr {
+				t.Errorf("%s %s %d>%d: %+v", addr, ty, sport, dport, e)
+			}
+		}
+		has(event.TypeTCPConnect, cli.Port, srv.Port)
+		has(event.TypeTCPAccept, srv.Port, cli.Port)
+	}
+
+	// Unconnected send: the destination is in the message, not the socket.
+	recv, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recv.Close()
+	send, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer send.Close()
+	if _, err := send.WriteTo([]byte("hello"), recv.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	port := recv.LocalAddr().(*net.UDPAddr).Port
+	e := find(drain(t, tr), func(e event.Event) bool { return e.Type == event.TypeUDPSend && int(e.DPort) == port })
+	if e == nil || e.DAddr != "127.0.0.1" || e.Bytes != 5 || int(e.SPort) != send.LocalAddr().(*net.UDPAddr).Port {
+		t.Errorf("udp event: %+v", e)
+	}
+}
+
+func sendUDP(t *testing.T, n int) (port int) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	c, err := net.Dial("udp4", pc.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for range n {
+		if _, err := c.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return pc.LocalAddr().(*net.UDPAddr).Port
+}
+
+// With nobody reading a one-page ring buffer, a burst must overflow it, and
+// every event must be accounted for as either readable or dropped.
+func TestKernelCountsDropsWhenRingBufferIsFull(t *testing.T) {
+	const sent = 500
+	tr := open(t, probe.Options{RingBytes: uint32(os.Getpagesize()), Probes: map[probe.Name]bool{probe.UDPSend: true}})
+	port := sendUDP(t, sent)
+	before, err := tr.Counters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := drain(t, tr)
+	after, err := tr.Counters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := event.TypeUDPSend
+	if before.Dropped[u] == 0 || before.Submitted[u]+before.Dropped[u] < sent {
+		t.Errorf("sent %d, submitted %d, dropped %d", sent, before.Submitted[u], before.Dropped[u])
+	}
+	if n := uint64(len(events)); n < before.Submitted[u] || n > after.Submitted[u] {
+		t.Errorf("read %d, submitted %d to %d", n, before.Submitted[u], after.Submitted[u])
+	}
+	if find(events, func(e event.Event) bool { return int(e.DPort) == port }) == nil {
+		t.Error("none of the sent datagrams were captured")
+	}
+}
+
+// A slow writer behind a small queue must lose events in user space, not in
+// the kernel, and the counts must add up.
+func TestQueueDropsUnderSlowWriter(t *testing.T) {
+	for _, pol := range []queue.Policy{queue.DropOldest, queue.DropNewest} {
+		t.Run(pol.String(), func(t *testing.T) {
+			tr := open(t, probe.Options{Probes: map[probe.Name]bool{probe.UDPSend: true}})
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan Stats)
+			go func() {
+				st, err := Run(ctx, TracerSource{T: tr}, Config{QueueSize: 16, Policy: pol,
+					Observe: func(event.Event) { time.Sleep(time.Millisecond) }})
+				if err != nil {
+					t.Error(err)
+				}
+				done <- st
+			}()
+			sendUDP(t, 1000)
+			cancel()
+			st := <-done
+			if st.QueueDropped == 0 || st.Kernel.TotalDropped() != 0 {
+				t.Errorf("queue drops %d, kernel drops %d", st.QueueDropped, st.Kernel.TotalDropped())
+			}
+			if st.Read["udp_send"] < 1000 || st.Written+st.QueueDropped != st.Read["udp_send"] {
+				t.Errorf("read %d, written %d, dropped %d", st.Read["udp_send"], st.Written, st.QueueDropped)
+			}
+		})
+	}
+}
