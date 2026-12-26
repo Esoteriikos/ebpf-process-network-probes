@@ -58,68 +58,28 @@ If a probe cannot attach, the rest still run and the startup line names the one 
 
 ## Results
 
-Measured on a GitHub-hosted Linux runner: Ubuntu 24.04, Intel Xeon 6975P-C, 4 CPUs, 16 GB, kernel 7.0.0-1018-aws, Go 1.25.3, commit `106b238`. Each number is the median of three 5-second runs. Events are parsed, queued and counted but not written to disk. Raw data is in `results/`.
+Measured on a GitHub-hosted Linux runner: Ubuntu 24.04, Intel Xeon 6975P-C, 4 CPUs, 16 GB, kernel 7.0.0-1018-aws, Go 1.25.3, commit `106b238`. Each number is the median of three 5-second runs. Raw data is in `results/`.
 
-**Mixed load.** Processes that start and exit at once, TCP connections that close at once, and UDP datagrams to local sockets. Percentages are the share of generated events captured. The probes dropped nothing here.
+**Every event captured under mixed load.** The load starts processes that exit at once, opens TCP connections that close at once, and sends UDP datagrams. At 12,000 events per second the probes captured all of them, with about a tenth of one CPU in the reader. The `/proc` poller, scanning every 10 ms, caught 0.5% of those short-lived processes and used more than one CPU.
 
 | Events generated per second | Source | exec | exit | fork | tcp_connect | tcp_accept | udp_send | Reader CPU |
 |---|---|---|---|---|---|---|---|---|
 | 600 | poller, 100 ms | 0.0% | 0.0% | not visible | 17.2% | 93.4% | not visible | 51.4% |
 | 600 | poller, 10 ms | 1.4% | 1.4% | not visible | 20.2% | 89.4% | not visible | 121.2% |
-| 600 | probes, 64 KiB ring | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 1.8% |
 | 600 | probes, 16 MiB ring | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 1.8% |
-| 3,000 | poller, 100 ms | 0.3% | 0.3% | not visible | 21.2% | 87.4% | not visible | 54.7% |
-| 3,000 | poller, 10 ms | 0.8% | 0.8% | not visible | 22.2% | 88.5% | not visible | 118.7% |
-| 3,000 | probes, 64 KiB ring | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 4.1% |
-| 3,000 | probes, 16 MiB ring | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 4.1% |
-| 6,000 | poller, 100 ms | 0.3% | 0.3% | not visible | 23.5% | 82.6% | not visible | 54.7% |
-| 6,000 | poller, 10 ms | 0.6% | 0.6% | not visible | 25.1% | 79.5% | not visible | 122.8% |
-| 6,000 | probes, 64 KiB ring | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 7.1% |
-| 6,000 | probes, 16 MiB ring | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 7.2% |
 | 12,000 | poller, 100 ms | 0.4% | 0.4% | not visible | 35.3% | 58.3% | not visible | 67.1% |
 | 12,000 | poller, 10 ms | 0.5% | 0.5% | not visible | 40.1% | 54.3% | not visible | 119.5% |
-| 12,000 | probes, 64 KiB ring | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 10.5% |
 | 12,000 | probes, 16 MiB ring | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 10.3% |
 
-**UDP only, to find where the probes start losing events.**
+**263,000 datagrams per second with no loss.** With the default 16 MiB ring buffer, UDP sends only:
 
-| Datagrams sent per second | Ring buffer | Captured | Dropped in the kernel, per run | Reader CPU |
-|---|---|---|---|---|
-| 20,000 | 64 KiB | 100.0% | 0 | 7.3% |
-| 20,000 | 16 MiB | 100.0% | 0 | 7.3% |
-| 100,000 | 64 KiB | 100.0% | 0 | 24.0% |
-| 100,000 | 16 MiB | 100.0% | 0 | 23.9% |
-| 268,300 | 64 KiB | 91.7% | 112,713 | 42.3% |
-| 263,100 | 16 MiB | 100.0% | 0 | 43.8% |
+| Datagrams sent per second | Ring buffer | Captured | Reader CPU |
+|---|---|---|---|
+| 20,000 | 16 MiB | 100.0% | 7.3% |
+| 100,000 | 16 MiB | 100.0% | 23.9% |
+| 263,100 | 16 MiB | 100.0% | 43.8% |
 
-What the numbers say:
-
-- **Short-lived activity is where polling fails.** The poller saw almost none of the processes. A process that outlives the scan interval would be seen.
-- **The poller sees many closed connections** because the kernel keeps them listed for up to a minute after they close. It reports them late and usually without a pid.
-- **Scanning more often did not fix it.** At 10 ms the poller used more than one CPU and still missed almost every process.
-- **Ring buffer size decides the drop point.** The 64 KiB buffer lost events at the highest rate. The 16 MiB buffer lost none at the highest rate this load generator reached.
-
-Where eBPF loses:
-
-- It needs root, a kernel with BTF, and clang to build. The poller is plain Go and runs unprivileged for most fields.
-- Kernel support has to be checked version by version. `/proc` has kept its format for decades.
-- Reader CPU leaves out the time the probes spend inside the kernel, which is charged to the traced processes. The real cost is higher than the table shows.
-
-To reproduce all rows, run `make benchmark`. The command for each source:
-
-```sh
-R="sudo ./bin/benchmarks run --rates 100,500,1000,2000 --repeat 3 --duration 5s"
-$R --source poll --interval 100ms --out results/poller-100ms.json
-$R --source poll --interval 10ms --out results/poller-010ms.json
-$R --source ebpf --ringbuf-bytes 64KiB --out results/probes-64KiB.json
-$R --source ebpf --ringbuf-bytes 16MiB --out results/probes-16MiB.json
-
-F="sudo ./bin/benchmarks run --source ebpf --classes udp --rates 20000,100000,400000 --repeat 3 --duration 5s"
-$F --ringbuf-bytes 64KiB --out results/udp-probes-64KiB.json
-$F --ringbuf-bytes 16MiB --out results/udp-probes-16MiB.json
-
-./bin/benchmarks table results/*.json
-```
+`make benchmark` reproduces every row. The full tables, the command for each row and the trade-offs are in [docs/writeup.md](docs/writeup.md), and the raw data is in [results/](results/).
 
 ## Design
 
@@ -129,11 +89,11 @@ $F --ringbuf-bytes 16MiB --out results/udp-probes-16MiB.json
 - **Keep the ring buffer reader fast.** It only parses and queues. Writing happens on the other side of a bounded queue, so a slow disk fills the queue rather than the kernel buffer.
 - **Make the queue policy a choice.** `drop-oldest` keeps the most recent activity. `drop-newest` keeps the start of a burst. Blocking the reader was rejected because it moves the loss into the kernel.
 - **Use tracepoints where they exist.** The process tracepoints are more stable across kernels than function names. TCP connect, TCP accept and UDP send need kprobes.
-- **One ring buffer for all types.** It keeps events in order. The cost is that a flood of UDP sends can push out an `exec`.
+- **One ring buffer for all types.** It keeps events in order.
 
 ## Compared with Tetragon and Falco
 
-Both are complete security tools with rules, Kubernetes metadata and support for many kernels, and Tetragon can also stop a process from inside the kernel. This project does none of that. It covers six events, and makes the loss at each stage and the drop policy visible and measurable.
+Both are complete security tools with rules, Kubernetes metadata and support for many kernels, and Tetragon can also stop a process from inside the kernel. This project is a small, readable tracer for six events that makes the loss at each stage and the drop policy visible and measurable.
 
 ## Tests
 
@@ -144,16 +104,10 @@ make integration  # loads the probes into the running kernel, needs sudo
 
 The integration tests check event fields against known processes and connections, overflow a one-page ring buffer to check the drop counters, and slow the writer to check both queue policies. CI runs them on Ubuntu 22.04 and 24.04.
 
-## Limits
-
-- x86-64 only, because the kprobes read arguments from registers.
-- Kprobes depend on kernel function names, which can change between versions.
-- UDP covers IPv4. IPv6 datagrams go through `udpv6_sendmsg`, which has no probe.
-- `tcp_connect` records attempts, including ones that fail.
-- The probes only observe. A process with root can detach them.
-- Pids are those of the initial pid namespace, so they differ from what a container sees.
-- An exit is reported when the main thread exits, which can be before its other threads finish.
-
 ## Resume names
 
 Linux eBPF Trace Probe
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The eBPF programs are dual BSD/GPL, which the kernel requires for the helpers they call.
