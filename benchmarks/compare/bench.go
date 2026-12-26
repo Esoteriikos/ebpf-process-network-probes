@@ -32,9 +32,16 @@ type Config struct {
 	Rates      []float64
 	Repeat     int             // runs per rate, at least one
 	Classes    map[string]bool // exec, connect, udp
-	Duration   time.Duration
-	QueueSize  int
-	Policy     queue.Policy
+	// Hold fixes the rate of some classes while the others follow Rates.
+	Hold map[string]float64
+	// OutputBytesPerSec makes the pipeline write its JSON to an output of
+	// this speed. Zero counts events without writing them.
+	OutputBytesPerSec int
+	// Name labels the report in tables.
+	Name      string
+	Duration  time.Duration
+	QueueSize int
+	Policy    queue.Policy
 	// Self is the path of this binary, run as "loadgen" in a subprocess so
 	// its CPU time is not counted against the source.
 	Self string
@@ -63,6 +70,8 @@ type Row struct {
 	KernelDropped map[string]uint64      `json:"kernel_dropped"`
 	KernelDrops   uint64                 `json:"kernel_dropped_total"`
 	QueueDropped  uint64                 `json:"queue_dropped"`
+	QueueLost     map[string]uint64      `json:"queue_dropped_by_type"`
+	KernelShed    map[string]uint64      `json:"kernel_shed"`
 	QueueMaxDepth int                    `json:"queue_max_depth"`
 	CPUSeconds    float64                `json:"source_cpu_s"`
 	WindowS       float64                `json:"window_s"` // time the source ran, load plus settling
@@ -72,16 +81,19 @@ type Row struct {
 
 // Report is the file written to results/.
 type Report struct {
-	Date      string         `json:"date"`
-	Kernel    string         `json:"kernel"`
-	GoVersion string         `json:"go_version"`
-	NumCPU    int            `json:"num_cpu"`
-	Source    string         `json:"source"`
-	Policy    string         `json:"queue_policy"`
-	QueueSize int            `json:"queue_size"`
-	Classes   []string       `json:"classes"`
-	Extra     map[string]any `json:"extra,omitempty"`
-	Rows      []Row          `json:"rows"`
+	Name       string             `json:"name,omitempty"`
+	Date       string             `json:"date"`
+	Kernel     string             `json:"kernel"`
+	GoVersion  string             `json:"go_version"`
+	NumCPU     int                `json:"num_cpu"`
+	Source     string             `json:"source"`
+	Policy     string             `json:"queue_policy"`
+	QueueSize  int                `json:"queue_size"`
+	Classes    []string           `json:"classes"`
+	Hold       map[string]float64 `json:"held_rates,omitempty"`
+	OutputRate int                `json:"output_bytes_per_s,omitempty"`
+	Extra      map[string]any     `json:"extra,omitempty"`
+	Rows       []Row              `json:"rows"`
 }
 
 // Run executes every rate and returns the report.
@@ -93,6 +105,7 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 		Date: time.Now().UTC().Format(time.RFC3339), Kernel: KernelRelease(),
 		GoVersion: runtime.Version(), NumCPU: runtime.NumCPU(), Source: cfg.SourceName,
 		Policy: cfg.Policy.String(), QueueSize: cfg.QueueSize, Extra: cfg.Extra,
+		Name: cfg.Name, Hold: cfg.Hold, OutputRate: cfg.OutputBytesPerSec,
 	}
 	for _, c := range []string{"exec", "connect", "udp"} {
 		if cfg.Classes[c] {
@@ -197,11 +210,15 @@ func runOne(ctx context.Context, cfg Config, rate float64) (Row, error) {
 	var stats pipeline.Stats
 	var runErr error
 	done := make(chan struct{})
+	var out io.Writer
+	if cfg.OutputBytesPerSec > 0 {
+		out = &pacedWriter{rate: cfg.OutputBytesPerSec}
+	}
 	cpu0 := CPUTime()
 	go func() {
 		defer close(done)
 		stats, runErr = pipeline.Run(runCtx, src, pipeline.Config{
-			QueueSize: cfg.QueueSize, Policy: cfg.Policy,
+			QueueSize: cfg.QueueSize, Policy: cfg.Policy, Out: out,
 			Observe: func(e event.Event) { cnt.observe(e, cfg.Samples) },
 		})
 	}()
@@ -227,7 +244,7 @@ func runOne(ctx context.Context, cfg Config, rate float64) (Row, error) {
 	row := Row{
 		Source: cfg.SourceName, Rate: rate, DurationS: gen.DurationS, Generated: gen,
 		Expected: map[string]uint64{}, Captured: map[string]uint64{}, CaptureRatio: map[string]float64{},
-		KernelDropped: stats.KernelDropped, KernelDrops: stats.Kernel.TotalLost(),
+		KernelDropped: stats.KernelDropped, KernelShed: stats.KernelShed, QueueLost: stats.QueueLost, KernelDrops: stats.Kernel.TotalLost(),
 		QueueDropped: stats.QueueDropped, QueueMaxDepth: stats.QueueMaxDepth,
 		CPUSeconds: cpu.Seconds(), WindowS: stats.Duration.Seconds(), Extra: cfg.Extra,
 	}
@@ -260,6 +277,9 @@ func runOne(ctx context.Context, cfg Config, rate float64) (Row, error) {
 // runLoadgen runs "<self> loadgen ..." and parses its ready line and result.
 func runLoadgen(ctx context.Context, cfg Config, rate float64, cnt *counters) (loadgen.Result, error) {
 	zero := func(c string) string {
+		if held, ok := cfg.Hold[c]; ok {
+			return strconv.FormatFloat(held, 'f', -1, 64)
+		}
 		if cfg.Classes[c] {
 			return strconv.FormatFloat(rate, 'f', -1, 64)
 		}
@@ -301,6 +321,23 @@ func runLoadgen(ctx context.Context, cfg Config, rate float64, cnt *counters) (l
 		return res, fmt.Errorf("loadgen result: %w", err)
 	}
 	return res, nil
+}
+
+// pacedWriter accepts data at a fixed speed and discards it, like a slow disk
+// or a slow log collector.
+type pacedWriter struct {
+	rate int
+	free time.Time // when the device has finished what it was given
+}
+
+func (w *pacedWriter) Write(p []byte) (int, error) {
+	now := time.Now()
+	if w.free.Before(now) {
+		w.free = now
+	}
+	w.free = w.free.Add(time.Duration(len(p)) * time.Second / time.Duration(w.rate))
+	time.Sleep(time.Until(w.free))
+	return len(p), nil
 }
 
 // WriteReport writes the report as indented JSON.

@@ -133,6 +133,7 @@ type benchFlags struct {
 	ring                    string
 	transport               string
 	fixedRecords, fixedArgv bool
+	hold, outputRate, name  string
 	interval                time.Duration
 	sockPIDs                bool
 	out                     string
@@ -150,6 +151,9 @@ func addBench(fs *flag.FlagSet, b *benchFlags) {
 	fs.StringVar(&b.ring, "ringbuf-bytes", "16MiB", "ring buffer size (ebpf)")
 	fs.StringVar(&b.transport, "transport", "watermark", "watermark, split or single (ebpf)")
 	fs.BoolVar(&b.fixedRecords, "fixed-records", false, "give every event the same record size (ebpf)")
+	fs.StringVar(&b.hold, "hold", "", "fixed rates for some classes, such as exec=200,connect=200; the rest follow --rates")
+	fs.StringVar(&b.outputRate, "output-rate", "", "write events to an output of this many bytes per second, such as 5MiB (empty: count only)")
+	fs.StringVar(&b.name, "name", "", "label for this configuration in tables")
 	fs.BoolVar(&b.fixedArgv, "fixed-argv", false, "never shorten argv (ebpf)")
 	fs.DurationVar(&b.interval, "interval", 100*time.Millisecond, "scan interval (poll)")
 	fs.BoolVar(&b.sockPIDs, "socket-pids", true, "resolve socket owners (poll)")
@@ -187,12 +191,27 @@ func (b *benchFlags) config(samples bool, log io.Writer) (compare.Config, error)
 			return compare.Config{}, fmt.Errorf("unknown class %q", c)
 		}
 	}
+	hold := map[string]float64{}
+	for _, kv := range strings.FieldsFunc(b.hold, func(r rune) bool { return r == ',' }) {
+		c, v, _ := strings.Cut(kv, "=")
+		rate, err := strconv.ParseFloat(v, 64)
+		if err != nil || rate < 0 || (c != "exec" && c != "connect" && c != "udp") {
+			return compare.Config{}, fmt.Errorf("bad held rate %q", kv)
+		}
+		hold[c] = rate
+	}
+	var outputRate uint64
+	if b.outputRate != "" {
+		if outputRate, err = cli.ParseBytes(b.outputRate); err != nil {
+			return compare.Config{}, err
+		}
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return compare.Config{}, err
 	}
 	cfg := compare.Config{
-		SourceName: b.source, Rates: rates, Repeat: b.repeat, Classes: classes, Duration: b.duration,
+		SourceName: b.source, Rates: rates, Repeat: b.repeat, Classes: classes, Hold: hold, OutputBytesPerSec: int(outputRate), Name: b.name, Duration: b.duration,
 		QueueSize: b.queue, Policy: pol, Self: self, Settle: b.settle, Samples: samples,
 		Extra: map[string]any{}, Log: log,
 	}
