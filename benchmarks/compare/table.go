@@ -44,6 +44,10 @@ func Table(w io.Writer, reps []Report) error {
 				return float64(r.Generated.ProcessEvents+r.Generated.NetworkEvents) / r.DurationS
 			}))
 			for _, c := range cols {
+				if rows[0].Expected[c.String()] == 0 {
+					fmt.Fprint(w, " |") // this load does not generate it
+					continue
+				}
 				fmt.Fprintf(w, " %.1f%% |", 100*med(func(r Row) float64 { return r.CaptureRatio[c.String()] }))
 			}
 			_, err := fmt.Fprintf(w, " %.0f | %.0f | %.1f%% |\n",
