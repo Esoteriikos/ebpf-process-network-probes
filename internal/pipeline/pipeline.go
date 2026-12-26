@@ -287,53 +287,51 @@ type TracerSource struct {
 	T *probe.Tracer
 }
 
-// drainLimit bounds how long Run keeps reading after ctx ends, in case events
-// arrive faster than they can be drained.
-const drainLimit = 5 * time.Second
-
-// Run reads every ring buffer until ctx is done, then drains what is left.
+// Run reads every ring buffer until ctx is done, then detaches the probes and
+// reads what is left. Detaching first means that nothing can be sent after the
+// last read, so the kernel's count and the number of events read are equal.
+// The tracer sends no more events after Run returns.
 func (s TracerSource) Run(ctx context.Context, emit func(event.Event)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	readers := s.T.Readers()
+	detached := make(chan error, 1)
+	go func() {
+		<-ctx.Done()
+		err := s.T.Detach()
+		// Flush is the only reader call that is safe while Read blocks: the
+		// others wait for the lock Read holds.
+		for _, r := range readers {
+			err = errors.Join(err, r.Flush())
+		}
+		detached <- err
+	}()
 	errs := make(chan error, len(readers))
 	for _, r := range readers {
-		go func() { errs <- readRing(ctx, r, emit) }()
+		go func() {
+			err := readRing(r, emit)
+			cancel() // when one reader fails, stop the others too
+			errs <- err
+		}()
 	}
-	var first error
+	var err error
 	for range readers {
-		if err := <-errs; err != nil && first == nil {
-			first = err
-			// The other readers still run; stop them too.
-			for _, r := range readers {
-				_ = r.Flush()
-			}
-		}
+		err = errors.Join(err, <-errs)
 	}
-	return first
+	return errors.Join(err, <-detached)
 }
 
-func readRing(ctx context.Context, r *probe.Reader, emit func(event.Event)) error {
-	// Flush is the only reader call that is safe while Read blocks: the
-	// others wait for the lock Read holds.
-	stop := context.AfterFunc(ctx, func() { _ = r.Flush() })
-	defer stop()
-	var drainUntil time.Time
+// readRing reads until the reader is flushed and empty.
+func readRing(r *probe.Reader, emit func(event.Event)) error {
 	for {
 		e, err := r.Read()
+		if probe.IsDone(err) {
+			return nil
+		}
 		if err != nil {
-			if probe.IsDone(err) {
-				return nil
-			}
 			return err
 		}
 		emit(e)
-		if ctx.Err() == nil {
-			continue
-		}
-		if now := time.Now(); drainUntil.IsZero() {
-			drainUntil = now.Add(drainLimit)
-		} else if now.After(drainUntil) {
-			return nil
-		}
 	}
 }
 
