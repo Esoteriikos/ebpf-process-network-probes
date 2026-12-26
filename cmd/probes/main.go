@@ -69,6 +69,10 @@ func cmdTrace(args []string) error {
 		return err
 	}
 	defer t.Close()
+	// Handle signals before saying that the probes are attached: whoever waits
+	// for that line may interrupt right after it.
+	ctx, cancel := c.Context()
+	defer cancel()
 	fmt.Fprintf(os.Stderr, "attached: %s\nring buffer: %d bytes (%s), queue: %d (%s), memory bound: %d MiB\n", t.Attach.Summary(), t.RingBytes(), tr, c.Queue, pol, pipeline.MemoryBound(c.Queue, t.RingBytes())>>20)
 
 	pipeline.LimitMemory(c.Queue)
@@ -76,8 +80,6 @@ func cmdTrace(args []string) error {
 	if err := cli.ServeMetrics(c.Metrics, reg); err != nil {
 		return err
 	}
-	ctx, cancel := c.Context()
-	defer cancel()
 	st, err := pipeline.Run(ctx, pipeline.TracerSource{T: t}, pipeline.Config{QueueSize: c.Queue, Policy: pol, Out: out, Metrics: reg})
 	if !c.Quiet {
 		err = errors.Join(err, cli.PrintSummary(st, map[string]any{"attached": t.Attach.Attached, "ringbuf_bytes": t.RingBytes()}))
