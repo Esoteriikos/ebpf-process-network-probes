@@ -89,7 +89,7 @@ Measured on GitHub-hosted Linux runners: Ubuntu 24.04, 4 CPUs, 16 GB, kernel 7.0
 | AMD EPYC 9V74 | 74,100 | 100.0% | 48.5% | `e514ea3` |
 | AMD EPYC 7763 | 42,700 | 100.0% | 51.1% | `2d4d09e` |
 
-**Steady over time.** In a soak of 9 minutes that alternates between quiet and flood every minute, 24,570,613 events were read, all 54,003 execs and 54,003 connects were captured, and memory peaked at 82 MiB of the 192 MiB it may use. `make soak SOAK=10m` on an Intel Xeon Platinum 8573C, commit `036eb3f`.
+**Steady over time.** In a soak of 5.5 hours that alternates between quiet and flood every minute, 979,220,736 events were read, all 1,920,077 execs and 1,920,056 connects were captured, and memory peaked at 83 MiB of the 192 MiB it may use. `make soak SOAK=5h30m` on an Intel Xeon Platinum 8573C, commit `036eb3f`.
 
 The full tables, the command for each and the design choices are in [docs/writeup.md](docs/writeup.md). The raw data is in [results/](results/), and [docs/runbook.md](docs/runbook.md) lists every measurement command.
 

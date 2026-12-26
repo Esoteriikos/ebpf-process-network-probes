@@ -172,20 +172,20 @@ Also from the integration tests, on Ubuntu 22.04 and 24.04 runners.
 
 ### Soak
 
-`make soak SOAK=10m` on an Intel Xeon Platinum 8573C, commit `036eb3f`. One tracer, with 100 execs and 100 connects per second throughout. Every minute the UDP load switches between 1,000 and 100,000 datagrams per second, and the output accepts 5 MiB per second, so the queue fills and drains again and again.
+`make soak SOAK=5h30m` on an Intel Xeon Platinum 8573C, commit `036eb3f`. One tracer, with 100 execs and 100 connects per second throughout. Every minute the UDP load switches between 1,000 and 100,000 datagrams per second, and the output accepts 5 MiB per second, so the queue fills and drains again and again.
 
 | Measure | Value |
 |---|---|
-| Duration | 9 minutes, 9 rounds |
+| Duration | 5.5 hours, 320 rounds |
 | Kernel | 7.0.0-1020-azure |
-| Events read | 24,570,613 |
-| `exec` generated and captured | 54,003 and 54,003 |
-| `tcp_connect` generated and captured | 54,003 and 54,003 |
+| Events read | 979,220,736 |
+| `exec` generated and captured | 1,920,077 and 1,920,077 |
+| `tcp_connect` generated and captured | 1,920,056 and 1,920,056 |
 | Lost `exec` and `tcp_connect`, all processes | 0 |
-| Events shed by the queue, all `udp_send` and `fork` | 19,159,719 |
-| Peak memory, and the limit | 82 MiB of 192 MiB |
-| Memory after flood rounds, first and last quarter of the run | 81 MiB and 80 MiB |
-| Reader and writer CPU | 18.4% |
+| Events shed by the queue, all `udp_send` and `fork` | 766,941,772 |
+| Peak memory, and the limit | 83 MiB of 192 MiB |
+| Memory after flood rounds, first and last quarter of the run | 81 MiB and 81 MiB |
+| Reader and writer CPU | 17.4% |
 
 Every event the kernel sent was read, and every event read was either written or counted as dropped.
 

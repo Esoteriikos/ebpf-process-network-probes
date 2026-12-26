@@ -10,6 +10,7 @@ One folder per machine, because GitHub hands out different ones. All are GitHub-
 | `epyc-9v74` | AMD EPYC 9V74 | 7.0.0-1020-azure | `pressure` | `2d4d09e` | [51941683854](https://github.com/Esoteriikos/ebpf-process-network-probes/actions/runs/51941683854) |
 | `epyc-7763` | AMD EPYC 7763 | 7.0.0-1020-azure | `probes`, `poller`, `udp-probes` | `2d4d09e` | [51941683615](https://github.com/Esoteriikos/ebpf-process-network-probes/actions/runs/51941683615) |
 | `xeon-8573c` | Intel Xeon Platinum 8573C | 7.0.0-1020-azure | `pressure` | `2d4d09e` | [51941684009](https://github.com/Esoteriikos/ebpf-process-network-probes/actions/runs/51941684009) |
-| `xeon-8573c` | Intel Xeon Platinum 8573C | 7.0.0-1020-azure | `soak` | `036eb3f` | [51940812682](https://github.com/Esoteriikos/ebpf-process-network-probes/actions/runs/51940812682) |
+| `xeon-8573c` | Intel Xeon Platinum 8573C | 7.0.0-1020-azure | `soak`, 10 minutes | `036eb3f` | [51940812682](https://github.com/Esoteriikos/ebpf-process-network-probes/actions/runs/51940812682) |
+| `xeon-8573c` | Intel Xeon Platinum 8573C | 7.0.0-1020-azure | `soak-5h30m` | `036eb3f` | [51940810118](https://github.com/Esoteriikos/ebpf-process-network-probes/actions/runs/51940810118) |
 
 The `xeon-6975p` files at `106b238` are from the first version, with one plain ring buffer and 352-byte records. The others are from the current design.
