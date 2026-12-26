@@ -69,8 +69,9 @@ func cmdTrace(args []string) error {
 		return err
 	}
 	defer t.Close()
-	fmt.Fprintf(os.Stderr, "attached: %s\nring buffer: %d bytes (%s), queue: %d (%s)\n", t.Attach.Summary(), t.RingBytes(), tr, c.Queue, pol)
+	fmt.Fprintf(os.Stderr, "attached: %s\nring buffer: %d bytes (%s), queue: %d (%s), memory bound: %d MiB\n", t.Attach.Summary(), t.RingBytes(), tr, c.Queue, pol, pipeline.MemoryBound(c.Queue, t.RingBytes())>>20)
 
+	pipeline.LimitMemory(c.Queue)
 	reg := metrics.New()
 	if err := cli.ServeMetrics(c.Metrics, reg); err != nil {
 		return err
