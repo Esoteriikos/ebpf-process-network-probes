@@ -1,0 +1,44 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev
+      - run: make all
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./... && go vet -tags integration ./...
+      - run: go test -race ./...
+
+  # Loads the probes into the runner's own kernel.
+  integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: uname -r
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev
+      - run: make generate
+      - run: make integration

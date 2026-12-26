@@ -1,0 +1,82 @@
+// Command probes traces process and network events with eBPF.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+
+	"github.com/Esoteriikos/ebpf-process-network-probes/internal/cli"
+	"github.com/Esoteriikos/ebpf-process-network-probes/internal/metrics"
+	"github.com/Esoteriikos/ebpf-process-network-probes/internal/pipeline"
+	"github.com/Esoteriikos/ebpf-process-network-probes/internal/probe"
+	"github.com/Esoteriikos/ebpf-process-network-probes/internal/queue"
+)
+
+const usage = `usage: probes trace [flags]
+
+Load the eBPF probes and write process and network events as JSON lines.
+Needs root. Run "probes trace -h" for flags.
+`
+
+func main() {
+	if len(os.Args) < 2 || os.Args[1] != "trace" {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err := cmdTrace(os.Args[2:]); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func cmdTrace(args []string) error {
+	fs := flag.NewFlagSet("trace", flag.ExitOnError)
+	var c cli.Common
+	c.Register(fs)
+	ring := fs.String("ringbuf-bytes", "16MiB", "kernel ring buffer size (power of two, multiple of page size; suffixes KiB, MiB)")
+	probes := fs.String("probes", "all", "comma list of probes: exec,exit,fork,tcp_connect,tcp_accept,udp_send")
+	strict := fs.Bool("strict", false, "fail if any probe does not attach")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ringBytes, err := cli.ParseBytes(*ring)
+	if err != nil {
+		return err
+	}
+	names, err := probe.ParseNames(*probes)
+	if err != nil {
+		return err
+	}
+	pol, err := queue.ParsePolicy(c.Policy)
+	if err != nil {
+		return err
+	}
+	out, closeOut, err := c.Output()
+	if err != nil {
+		return err
+	}
+	defer closeOut()
+
+	t, err := probe.Open(probe.Options{RingBytes: uint32(ringBytes), Probes: names, Strict: *strict})
+	if err != nil {
+		return err
+	}
+	defer t.Close()
+	fmt.Fprintf(os.Stderr, "attached: %s\nring buffer: %d bytes, queue: %d (%s)\n", t.Attach.Summary(), t.RingBytes(), c.Queue, pol)
+
+	reg := metrics.New()
+	if err := cli.ServeMetrics(c.Metrics, reg); err != nil {
+		return err
+	}
+	ctx, cancel := c.Context()
+	defer cancel()
+	st, err := pipeline.Run(ctx, pipeline.TracerSource{T: t}, pipeline.Config{QueueSize: c.Queue, Policy: pol, Out: out, Metrics: reg})
+	if err != nil {
+		return err
+	}
+	if !c.Quiet {
+		return cli.PrintSummary(st, map[string]any{"attached": t.Attach.Attached, "ringbuf_bytes": t.RingBytes()})
+	}
+	return nil
+}
