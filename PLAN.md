@@ -33,7 +33,11 @@ Tetragon (Cilium) and Falco (Sysdig, CNCF) are the two eBPF security tools peopl
 
 ## Status
 
-@@STATUS@@
+**Level 2 of 4, 2026-12-26.**
+
+- **Level 1, done.** Probes, ring buffer, bounded queue, metrics, load generator, poller and tests. CI loads the probes into kernels 6.8 and 7.0. The pipeline tests also passed on a 5.15 kernel in a container on the development machine.
+- **Level 2, done.** Probes against the poller at four mixed rates, and a UDP flood that finds the drop point. Measured on a GitHub-hosted runner, which is a shared virtual machine. Repeating it on dedicated hardware would make the CPU figures firmer.
+- **Next, level 3.** Protect `exec` and `tcp_connect` when a flood of low-value events fills the ring buffer.
 
 ## Decisions
 
@@ -46,3 +50,4 @@ Tetragon (Cilium) and Falco (Sysdig, CNCF) are the two eBPF security tools peopl
 - **2026-12-26, fork uses the BTF tracepoint.** The plain tracepoint only carries thread ids, so a new thread looks like a new process. The BTF version passes both task structs, and threads are skipped before any ring buffer space is used.
 - **2026-12-26, shutdown only calls `Flush` on the ring buffer reader.** Setting a deadline waits for the lock a blocked read holds, which hung an idle run on interrupt. A test covers it.
 - **2026-12-26, the benchmark finds the load generator by its argv.** Kernel pids differ from `getpid()` inside a pid namespace, so the pid is taken from the generator's own exec event, and load starts only after that.
+- **2026-12-26, the poller reads the newest processes first.** The first version read oldest first and captured no execs at all, because short-lived processes had gone before their turn. Known sockets are no longer parsed again on each scan. A weak baseline would have flattered the probes.
