@@ -23,7 +23,7 @@ func TestParseExec(t *testing.T) {
 	b := rawEvent(TypeExec)
 	argv := "/tmp/pnp-child\x00--flag\x00value\x00"
 	copy(b[HeaderSize:], argv)
-	binary.LittleEndian.PutUint32(b[HeaderSizeLen:], uint32(len(argv)))
+	binary.LittleEndian.PutUint32(b[offArgvLen:], uint32(len(argv)))
 
 	e, err := Parse(b)
 	if err != nil {
@@ -48,7 +48,7 @@ func TestParseExecTruncatedArgv(t *testing.T) {
 	for i := 0; i < ArgvShort; i++ {
 		b[HeaderSize+i] = 'a'
 	}
-	binary.LittleEndian.PutUint32(b[HeaderSizeLen:], ArgvShort+1)
+	binary.LittleEndian.PutUint32(b[offArgvLen:], ArgvShort+1)
 	e, err := Parse(b)
 	if err != nil {
 		t.Fatal(err)
