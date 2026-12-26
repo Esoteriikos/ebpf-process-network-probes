@@ -7,8 +7,11 @@ on:
       target:
         description: What to measure
         type: choice
-        options: [benchmark, pressure]
+        options: [benchmark, pressure, soak]
         default: benchmark
+      soak:
+        description: How long the soak runs
+        default: 5h30m
 
 permissions:
   contents: read
@@ -16,7 +19,7 @@ permissions:
 jobs:
   benchmark:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -24,6 +27,8 @@ jobs:
           go-version-file: go.mod
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev
       - run: make all
-      - run: make ${{ inputs.target }}
-      - run: grep -m1 'model name' /proc/cpuinfo && nproc && free -m && uname -r
-      - run: git status --short results && tail -n +1 $(git ls-files -mo results/*.json)
+      - run: make ${{ inputs.target }} SOAK=${{ inputs.soak }}
+      - if: always()
+        run: grep -m1 'model name' /proc/cpuinfo && nproc && free -m && uname -r
+      - if: always()
+        run: git status --short results && tail -n +1 $(git ls-files -mo results/*.json)

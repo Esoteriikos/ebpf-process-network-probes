@@ -1,4 +1,4 @@
-.PHONY: all generate build test integration benchmark pressure image container-integration
+.PHONY: all generate build test integration benchmark pressure soak image container-integration
 
 all: generate build
 
@@ -43,6 +43,12 @@ pressure: build
 	$(PRESSURE) --transport split --policy shed-low --name "5. as 4, with a ring per class" --out results/pressure-5.json
 	$(PRESSURE) --transport single --policy shed-low --name "6. as 4, without watermarks" --out results/pressure-6.json
 	./bin/benchmarks table results/pressure-*.json
+
+# One tracer for a long time, with quiet and flood in turn. Fails if an exec or
+# connect is lost, the counts do not add up or memory passes its bound.
+SOAK ?= 10m
+soak: build
+	sudo ./bin/benchmarks soak --total $(SOAK) --out results/soak.json
 
 # The same tests in a container, for machines without clang or Go.
 image:

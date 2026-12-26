@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"runtime"
@@ -138,6 +139,27 @@ type counters struct {
 	samples  map[string]event.Event
 }
 
+func newCounters() *counters {
+	return &counters{runID: fmt.Sprintf("run-%d-%d", os.Getpid(), time.Now().UnixNano()), captured: map[event.Type]uint64{}, samples: map[string]event.Event{}}
+}
+
+// waitFor returns the counts once the high-value ones have reached want, or
+// when limit has passed. Late events are normal: the queue may still be full.
+func (c *counters) waitFor(want map[event.Type]uint64, limit time.Duration) map[event.Type]uint64 {
+	for deadline := time.Now().Add(limit); ; time.Sleep(50 * time.Millisecond) {
+		c.mu.Lock()
+		all := true
+		for _, ty := range highValue {
+			all = all && c.captured[ty] >= want[ty]
+		}
+		got := maps.Clone(c.captured)
+		c.mu.Unlock()
+		if all || time.Now().After(deadline) {
+			return got
+		}
+	}
+}
+
 // start arms the counters. It waits until the source has reported the
 // generator's own exec, so no generated event can arrive unmatched. A poller
 // can miss that exec; then pid, the parent's view, is used.
@@ -203,7 +225,7 @@ func runOne(ctx context.Context, cfg Config, rate float64) (Row, error) {
 	}
 	defer closeSrc()
 
-	cnt := &counters{runID: fmt.Sprintf("run-%d-%d", os.Getpid(), time.Now().UnixNano()), captured: map[event.Type]uint64{}, samples: map[string]event.Event{}}
+	cnt := newCounters()
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -248,11 +270,7 @@ func runOne(ctx context.Context, cfg Config, rate float64) (Row, error) {
 		QueueDropped: stats.QueueDropped, QueueMaxDepth: stats.QueueMaxDepth,
 		CPUSeconds: cpu.Seconds(), WindowS: stats.Duration.Seconds(), Extra: cfg.Extra,
 	}
-	expected := map[event.Type]uint64{
-		event.TypeExec: gen.Exec, event.TypeExit: gen.Exec, event.TypeFork: gen.Exec,
-		event.TypeTCPConnect: gen.Connect, event.TypeTCPAccept: gen.Connect,
-		event.TypeUDPSend: gen.UDP,
-	}
+	expected := expected(gen)
 	cnt.mu.Lock()
 	for _, ty := range event.Types {
 		row.Expected[ty.String()] = expected[ty]
@@ -272,6 +290,15 @@ func runOne(ctx context.Context, cfg Config, rate float64) (Row, error) {
 		row.ReadPerSec = float64(row.ReadTotal) / stats.Duration.Seconds()
 	}
 	return row, nil
+}
+
+// expected is how many events of each type a run of the generator causes.
+func expected(gen loadgen.Result) map[event.Type]uint64 {
+	return map[event.Type]uint64{
+		event.TypeExec: gen.Exec, event.TypeExit: gen.Exec, event.TypeFork: gen.Exec,
+		event.TypeTCPConnect: gen.Connect, event.TypeTCPAccept: gen.Connect,
+		event.TypeUDPSend: gen.UDP,
+	}
 }
 
 // runLoadgen runs "<self> loadgen ..." and parses its ready line and result.
@@ -341,7 +368,7 @@ func (w *pacedWriter) Write(p []byte) (int, error) {
 }
 
 // WriteReport writes the report as indented JSON.
-func WriteReport(w io.Writer, rep Report) error {
+func WriteReport(w io.Writer, rep any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(rep)
