@@ -124,6 +124,7 @@ func Run(ctx context.Context, src Source, cfg Config) (Stats, error) {
 		if cfg.Out != nil {
 			bw = bufio.NewWriterSize(cfg.Out, 1<<16)
 			enc = json.NewEncoder(bw)
+			enc.SetEscapeHTML(false) // keep && and > in argv readable
 		}
 		for {
 			e, ok := q.Pop()
