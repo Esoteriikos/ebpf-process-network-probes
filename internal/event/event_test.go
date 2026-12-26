@@ -8,7 +8,7 @@ import (
 )
 
 func rawEvent(t Type) []byte {
-	b := make([]byte, RawSize)
+	b := make([]byte, HeaderSize+ArgvShort)
 	le := binary.LittleEndian
 	le.PutUint64(b[offTsNs:], 123456789)
 	le.PutUint32(b[offType:], uint32(t))
@@ -22,8 +22,8 @@ func rawEvent(t Type) []byte {
 func TestParseExec(t *testing.T) {
 	b := rawEvent(TypeExec)
 	argv := "/tmp/pnp-child\x00--flag\x00value\x00"
-	copy(b[offArgv:], argv)
-	binary.LittleEndian.PutUint32(b[offArgvLen:], uint32(len(argv)))
+	copy(b[HeaderSize:], argv)
+	binary.LittleEndian.PutUint32(b[HeaderSizeLen:], uint32(len(argv)))
 
 	e, err := Parse(b)
 	if err != nil {
@@ -45,15 +45,15 @@ func TestParseExec(t *testing.T) {
 
 func TestParseExecTruncatedArgv(t *testing.T) {
 	b := rawEvent(TypeExec)
-	for i := 0; i < ArgvMax; i++ {
-		b[offArgv+i] = 'a'
+	for i := 0; i < ArgvShort; i++ {
+		b[HeaderSize+i] = 'a'
 	}
-	binary.LittleEndian.PutUint32(b[offArgvLen:], ArgvMax+1)
+	binary.LittleEndian.PutUint32(b[HeaderSizeLen:], ArgvShort+1)
 	e, err := Parse(b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !e.ArgvTruncated || len(e.Argv) != 1 || len(e.Argv[0]) != ArgvMax {
+	if !e.ArgvTruncated || len(e.Argv) != 1 || len(e.Argv[0]) != ArgvShort {
 		t.Fatalf("expected one truncated arg, got %d args truncated=%v", len(e.Argv), e.ArgvTruncated)
 	}
 }
@@ -119,7 +119,7 @@ func TestParseUDPIPv6(t *testing.T) {
 }
 
 func TestParseRejectsShortAndUnknown(t *testing.T) {
-	if _, err := Parse(make([]byte, RawSize-1)); err == nil {
+	if _, err := Parse(make([]byte, HeaderSize-1)); err == nil {
 		t.Fatal("short record accepted")
 	}
 	b := rawEvent(Type(99))

@@ -227,7 +227,7 @@ func runOne(ctx context.Context, cfg Config, rate float64) (Row, error) {
 	row := Row{
 		Source: cfg.SourceName, Rate: rate, DurationS: gen.DurationS, Generated: gen,
 		Expected: map[string]uint64{}, Captured: map[string]uint64{}, CaptureRatio: map[string]float64{},
-		KernelDropped: stats.KernelDropped, KernelDrops: stats.Kernel.TotalDropped(),
+		KernelDropped: stats.KernelDropped, KernelDrops: stats.Kernel.TotalLost(),
 		QueueDropped: stats.QueueDropped, QueueMaxDepth: stats.QueueMaxDepth,
 		CPUSeconds: cpu.Seconds(), WindowS: stats.Duration.Seconds(), Extra: cfg.Extra,
 	}

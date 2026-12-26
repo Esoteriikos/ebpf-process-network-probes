@@ -94,11 +94,13 @@ type Event struct {
 	Bytes  uint32 `json:"bytes,omitempty"`
 }
 
-// Layout of struct event in bpf/event.h.
+// Layout of struct event in bpf/event.h. An exec record has an argv block
+// after it.
 const (
-	RawSize     = 352
+	HeaderSize  = 96
 	CommLen     = 16
-	ArgvMax     = 256
+	ArgvFull    = 1024
+	ArgvShort   = 128
 	offTsNs     = 0
 	offType     = 8
 	offPID      = 12
@@ -113,7 +115,6 @@ const (
 	offSAddr    = 48
 	offDAddr    = 64
 	offComm     = 80
-	offArgv     = 96
 )
 
 const (
@@ -124,8 +125,8 @@ const (
 // Parse decodes one raw ring buffer record. It does not set Time; the caller
 // knows the boot time offset.
 func Parse(raw []byte) (Event, error) {
-	if len(raw) < RawSize {
-		return Event{}, fmt.Errorf("event record is %d bytes, want %d", len(raw), RawSize)
+	if len(raw) < HeaderSize {
+		return Event{}, fmt.Errorf("event record is %d bytes, want at least %d", len(raw), HeaderSize)
 	}
 	le := binary.LittleEndian
 	e := Event{
@@ -143,9 +144,12 @@ func Parse(raw []byte) (Event, error) {
 	switch e.Type {
 	case TypeExec:
 		full := le.Uint32(raw[offArgvLen:])
-		n := min(full, ArgvMax)
-		e.Argv = splitArgv(raw[offArgv : offArgv+n])
-		e.ArgvTruncated = full > ArgvMax
+		block := raw[HeaderSize:]
+		e.ArgvTruncated = uint64(full) > uint64(len(block))
+		if !e.ArgvTruncated {
+			block = block[:full]
+		}
+		e.Argv = splitArgv(block)
 	case TypeExit:
 		status := le.Uint32(raw[offExitCode:])
 		code := status >> 8 & 0xff

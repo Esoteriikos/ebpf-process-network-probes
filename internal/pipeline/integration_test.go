@@ -28,24 +28,26 @@ func open(t *testing.T, opts probe.Options) *probe.Tracer {
 	return tr
 }
 
-// drain returns everything in the ring buffer.
+// drain returns everything in the ring buffers.
 func drain(t *testing.T, tr *probe.Tracer) []event.Event {
 	t.Helper()
-	tr.SetDeadline(time.Now().Add(5 * time.Second))
-	if err := tr.Flush(); err != nil {
-		t.Fatal(err)
-	}
 	var out []event.Event
-	for {
-		e, err := tr.Read()
-		if probe.IsDone(err) {
-			return out
-		}
-		if err != nil {
+	for _, r := range tr.Readers() {
+		if err := r.Flush(); err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, e)
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			e, err := r.Read()
+			if probe.IsDone(err) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, e)
+		}
 	}
+	return out
 }
 
 func find(events []event.Event, match func(event.Event) bool) *event.Event {
@@ -58,7 +60,7 @@ func find(events []event.Event, match func(event.Event) bool) *event.Event {
 func TestProcessEventFields(t *testing.T) {
 	tr := open(t, probe.Options{})
 	id := fmt.Sprintf("fields-%d", time.Now().UnixNano())
-	long := id + string(slices.Repeat([]byte("x"), event.ArgvMax))
+	long := id + string(slices.Repeat([]byte("x"), event.ArgvFull))
 	_ = exec.Command("/bin/sh", "-c", "exit 3", id).Run()
 	_ = exec.Command("/bin/sh", "-c", "kill -9 $$", id+"-killed").Run()
 	_ = exec.Command("/bin/true", long).Run()
@@ -178,7 +180,7 @@ func sendUDP(t *testing.T, n int) (port int) {
 // every event must be accounted for as either readable or dropped.
 func TestKernelCountsDropsWhenRingBufferIsFull(t *testing.T) {
 	const sent = 500
-	tr := open(t, probe.Options{RingBytes: uint32(os.Getpagesize()), Probes: map[probe.Name]bool{probe.UDPSend: true}})
+	tr := open(t, probe.Options{RingBytes: uint32(os.Getpagesize()), Transport: probe.Single, Probes: map[probe.Name]bool{probe.UDPSend: true}})
 	port := sendUDP(t, sent)
 	before, err := tr.Counters()
 	if err != nil {
@@ -220,8 +222,8 @@ func TestQueueDropsUnderSlowWriter(t *testing.T) {
 			sendUDP(t, 1000)
 			cancel()
 			st := <-done
-			if st.QueueDropped == 0 || st.Kernel.TotalDropped() != 0 {
-				t.Errorf("queue drops %d, kernel drops %d", st.QueueDropped, st.Kernel.TotalDropped())
+			if st.QueueDropped == 0 || st.Kernel.TotalLost() != 0 {
+				t.Errorf("queue drops %d, kernel drops %d", st.QueueDropped, st.Kernel.TotalLost())
 			}
 			if st.Read["udp_send"] < 1000 || st.Written+st.QueueDropped != st.Read["udp_send"] {
 				t.Errorf("read %d, written %d, dropped %d", st.Read["udp_send"], st.Written, st.QueueDropped)
@@ -248,5 +250,120 @@ func TestCancelStopsAnIdleRun(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("run did not stop within 5s of cancel")
+	}
+}
+
+// Nobody reads while a flood of UDP sends arrives, then a few programs run and
+// connect. Without priorities the flood has taken all the space. With them,
+// every one of the later exec and connect events must survive.
+func TestHighValueEventsSurviveAFlood(t *testing.T) {
+	const wanted = 20
+	for _, tc := range []struct {
+		transport probe.Transport
+		survive   bool
+	}{{probe.Single, false}, {probe.Watermark, true}, {probe.Split, true}} {
+		t.Run(tc.transport.String(), func(t *testing.T) {
+			tr := open(t, probe.Options{RingBytes: 64 << 10, Transport: tc.transport})
+			sendUDP(t, 5000)
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			id := fmt.Sprintf("flood-%d", time.Now().UnixNano())
+			for range wanted {
+				if err := exec.Command("/bin/true", id).Run(); err != nil {
+					t.Fatal(err)
+				}
+				c, err := net.Dial("tcp", ln.Addr().String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.Close()
+			}
+			kc, err := tr.Counters()
+			if err != nil {
+				t.Fatal(err)
+			}
+			execs, connects := 0, 0
+			for _, e := range drain(t, tr) {
+				switch {
+				case e.Type == event.TypeExec && slices.Contains(e.Argv, id):
+					execs++
+				case e.Type == event.TypeTCPConnect && int(e.DPort) == ln.Addr().(*net.TCPAddr).Port:
+					connects++
+				}
+			}
+			t.Logf("captured %d of %d execs and %d of %d connects; lost %d UDP sends", execs, wanted, connects, wanted, kc.Lost(event.TypeUDPSend))
+			if tc.survive && (execs != wanted || connects != wanted) {
+				t.Error("high-value events were lost")
+			}
+			if !tc.survive && execs+connects > wanted/2 {
+				t.Error("the flood did not fill the ring buffer, so this test proves nothing")
+			}
+			if kc.Lost(event.TypeUDPSend) == 0 {
+				t.Error("no UDP event was lost")
+			}
+			if tc.transport == probe.Watermark && kc.Shed[event.TypeUDPSend] == 0 {
+				t.Error("no UDP event was refused at the limit")
+			}
+		})
+	}
+}
+
+// Shortening argv under pressure must keep execs that full argv would lose.
+func TestShortArgvKeepsMoreExecs(t *testing.T) {
+	const ran = 100
+	captured := map[bool]int{}
+	for _, fixed := range []bool{true, false} {
+		tr := open(t, probe.Options{RingBytes: 64 << 10, FixedArgv: fixed, Probes: map[probe.Name]bool{probe.Exec: true}})
+		id := fmt.Sprintf("argv-%d", time.Now().UnixNano())
+		long := string(slices.Repeat([]byte("x"), 2*event.ArgvFull))
+		for range ran {
+			if err := exec.Command("/bin/true", id, long).Run(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		full, short := 0, 0
+		for _, e := range drain(t, tr) {
+			if !slices.Contains(e.Argv, id) {
+				continue
+			}
+			if !e.ArgvTruncated {
+				t.Fatal("cut argv is not marked")
+			}
+			if n := len(e.Argv[len(e.Argv)-1]); n > event.ArgvShort {
+				full++
+			} else {
+				short++
+			}
+		}
+		captured[fixed] = full + short
+		t.Logf("fixed argv %v: captured %d of %d, %d with full argv and %d with short", fixed, full+short, ran, full, short)
+		if !fixed && (full == 0 || short == 0) {
+			t.Error("expected both full and short argv")
+		}
+	}
+	if captured[false] != ran || captured[true] > ran*2/3 {
+		t.Errorf("captured %d with short argv allowed and %d without", captured[false], captured[true])
+	}
+}
+
+// Leaving the argv block out of events that have no argv must fit about three
+// times as many of them.
+func TestCompactRecordsFitMoreEvents(t *testing.T) {
+	fit := map[bool]uint64{}
+	for _, fixed := range []bool{true, false} {
+		tr := open(t, probe.Options{RingBytes: 64 << 10, Transport: probe.Single, FixedRecords: fixed, Probes: map[probe.Name]bool{probe.UDPSend: true}})
+		sendUDP(t, 2000)
+		kc, err := tr.Counters()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fit[fixed] = kc.Submitted[event.TypeUDPSend]
+	}
+	t.Logf("64 KiB holds %d fixed-size and %d compact events", fit[true], fit[false])
+	if fit[false] < 3*fit[true] {
+		t.Error("compact records should fit at least three times as many")
 	}
 }

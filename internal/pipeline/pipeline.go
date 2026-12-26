@@ -18,7 +18,8 @@ import (
 
 // Source produces events until the context ends.
 type Source interface {
-	// Run calls emit for every event. It returns when ctx is done.
+	// Run calls emit for every event, possibly from several goroutines. It
+	// returns when ctx is done.
 	Run(ctx context.Context, emit func(event.Event)) error
 	// KernelCounters returns kernel-side submitted and dropped counts. A
 	// source with no kernel side returns zeros.
@@ -51,6 +52,7 @@ type Stats struct {
 	Kernel        probe.Counters    `json:"-"`
 	KernelSubmit  map[string]uint64 `json:"kernel_submitted"`
 	KernelDropped map[string]uint64 `json:"kernel_dropped"`
+	KernelShed    map[string]uint64 `json:"kernel_shed"`
 }
 
 // MarshalJSON writes the duration in seconds.
@@ -63,8 +65,8 @@ func (s Stats) MarshalJSON() ([]byte, error) {
 }
 
 type gauges struct {
-	read, written, ksub, kdrop, qdrop *metrics.CounterVec
-	depth, capacity, eps, up          *metrics.Gauge
+	read, written, ksub, kdrop, kshed, qdrop *metrics.CounterVec
+	depth, capacity, eps, up                 *metrics.Gauge
 }
 
 func register(r *metrics.Registry) *gauges {
@@ -73,6 +75,7 @@ func register(r *metrics.Registry) *gauges {
 		written:  r.NewCounterVec("pnp_events_written_total", "Events written after the queue, by type.", "type"),
 		ksub:     r.NewCounterVec("pnp_kernel_submitted_total", "Events the eBPF programs wrote into the ring buffer, by type.", "type"),
 		kdrop:    r.NewCounterVec("pnp_kernel_dropped_total", "Events the eBPF programs dropped because bpf_ringbuf_reserve failed, by type.", "type"),
+		kshed:    r.NewCounterVec("pnp_kernel_shed_total", "Events the eBPF programs refused at the class fill limit, to leave space for higher classes, by type.", "type"),
 		qdrop:    r.NewCounterVec("pnp_queue_dropped_total", "Events dropped by the user-space queue, by policy.", "policy"),
 		depth:    r.NewGauge("pnp_queue_depth", "Events waiting in the user-space queue."),
 		capacity: r.NewGauge("pnp_queue_capacity", "Capacity of the user-space queue."),
@@ -191,6 +194,7 @@ func Run(ctx context.Context, src Source, cfg Config) (Stats, error) {
 					for _, ty := range event.Types {
 						g.ksub.Set(ty.String(), kc.Submitted[ty])
 						g.kdrop.Set(ty.String(), kc.Dropped[ty])
+						g.kshed.Set(ty.String(), kc.Shed[ty])
 					}
 				}
 			}
@@ -212,6 +216,7 @@ func Run(ctx context.Context, src Source, cfg Config) (Stats, error) {
 		QueueMaxDepth: q.MaxLen(),
 		KernelSubmit:  map[string]uint64{},
 		KernelDropped: map[string]uint64{},
+		KernelShed:    map[string]uint64{},
 	}
 	mu.Lock()
 	for _, ty := range event.Types {
@@ -224,11 +229,13 @@ func Run(ctx context.Context, src Source, cfg Config) (Stats, error) {
 		for _, ty := range event.Types {
 			st.KernelSubmit[ty.String()] = kc.Submitted[ty]
 			st.KernelDropped[ty.String()] = kc.Dropped[ty]
+			st.KernelShed[ty.String()] = kc.Shed[ty]
 		}
 		if g != nil {
 			for _, ty := range event.Types {
 				g.ksub.Set(ty.String(), kc.Submitted[ty])
 				g.kdrop.Set(ty.String(), kc.Dropped[ty])
+				g.kshed.Set(ty.String(), kc.Shed[ty])
 			}
 		}
 	}
@@ -255,15 +262,34 @@ type TracerSource struct {
 // arrive faster than they can be drained.
 const drainLimit = 5 * time.Second
 
-// Run reads the ring buffer until ctx is done, then drains what is left.
+// Run reads every ring buffer until ctx is done, then drains what is left.
 func (s TracerSource) Run(ctx context.Context, emit func(event.Event)) error {
+	readers := s.T.Readers()
+	errs := make(chan error, len(readers))
+	for _, r := range readers {
+		go func() { errs <- readRing(ctx, r, emit) }()
+	}
+	var first error
+	for range readers {
+		if err := <-errs; err != nil && first == nil {
+			first = err
+			// The other readers still run; stop them too.
+			for _, r := range readers {
+				_ = r.Flush()
+			}
+		}
+	}
+	return first
+}
+
+func readRing(ctx context.Context, r *probe.Reader, emit func(event.Event)) error {
 	// Flush is the only reader call that is safe while Read blocks: the
 	// others wait for the lock Read holds.
-	stop := context.AfterFunc(ctx, func() { _ = s.T.Flush() })
+	stop := context.AfterFunc(ctx, func() { _ = r.Flush() })
 	defer stop()
 	var drainUntil time.Time
 	for {
-		e, err := s.T.Read()
+		e, err := r.Read()
 		if err != nil {
 			if probe.IsDone(err) {
 				return nil

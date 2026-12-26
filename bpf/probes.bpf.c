@@ -2,9 +2,9 @@
 //
 // Process events come from the sched tracepoints, which are stable across
 // kernels. Network events come from kprobes on tcp_connect, inet_csk_accept
-// and udp_sendmsg because there are no stable tracepoints for them. Every
-// event goes through one ring buffer. When bpf_ringbuf_reserve fails the
-// event is dropped and counted in the counters map by type.
+// and udp_sendmsg because there are no stable tracepoints for them.
+// Ring buffer space is bounded, so each event type has a class, and lower
+// classes give way first. Every event that is not sent is counted by type.
 #include "vmlinux_min.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
@@ -14,10 +14,21 @@
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
-struct {
-	__uint(type, BPF_MAP_TYPE_RINGBUF);
-	__uint(max_entries, 1 << 24); /* 16 MiB; the loader overrides this */
-} events SEC(".maps");
+/* Set by the loader before the programs load. */
+const volatile __u32 cfg_transport = TRANSPORT_WATERMARK;
+const volatile __u32 cfg_ring_bytes = 1 << 24; /* size of events */
+const volatile bool cfg_fixed_records = false; /* one record size for all */
+const volatile bool cfg_fixed_argv = false;    /* never shorten argv */
+
+/* The loader sets the sizes. The lower two are used by TRANSPORT_SPLIT only. */
+#define RING(name)                                \
+	struct {                                  \
+		__uint(type, BPF_MAP_TYPE_RINGBUF); \
+		__uint(max_entries, 4096);        \
+	} name SEC(".maps")
+RING(events);
+RING(events_mid);
+RING(events_low);
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -33,17 +44,32 @@ static __always_inline void count(__u32 slot)
 		(*c)++;
 }
 
-/* Reserve an event of the given type and fill the fields every event shares.
- * Returns NULL (and counts a drop) when the ring buffer is full. */
-static __always_inline struct event *reserve(__u32 type)
+static __always_inline bool events_below(__u32 percent)
 {
-	struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-	if (!e) {
-		count(COUNTER_DROPPED(type));
-		return NULL;
-	}
-	count(COUNTER_SUBMITTED(type));
+	return bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA) < (__u64)cfg_ring_bytes * percent / 100;
+}
 
+/* Take space in the ring buffer that serves the class. */
+static __always_inline void *take(__u32 class, __u64 size)
+{
+	if (cfg_transport == TRANSPORT_SPLIT && class == CLASS_MID)
+		return bpf_ringbuf_reserve(&events_mid, size, 0);
+	if (cfg_transport == TRANSPORT_SPLIT && class == CLASS_LOW)
+		return bpf_ringbuf_reserve(&events_low, size, 0);
+	return bpf_ringbuf_reserve(&events, size, 0);
+}
+
+/* True when the class must leave the remaining space to higher ones. */
+static __always_inline bool over_limit(__u32 class)
+{
+	if (cfg_transport != TRANSPORT_WATERMARK || class == CLASS_HIGH)
+		return false;
+	return !events_below(class == CLASS_LOW ? LIMIT_LOW : LIMIT_MID);
+}
+
+/* Fill the fields every event shares. */
+static __always_inline void fill_common(struct event *e, __u32 type)
+{
 	struct task_struct *t = (struct task_struct *)bpf_get_current_task();
 	__u64 id = bpf_get_current_pid_tgid();
 
@@ -63,6 +89,28 @@ static __always_inline struct event *reserve(__u32 type)
 	__builtin_memset(e->saddr, 0, sizeof(e->saddr));
 	__builtin_memset(e->daddr, 0, sizeof(e->daddr));
 	bpf_get_current_comm(&e->comm, sizeof(e->comm));
+}
+
+/* Reserve and start an event without argv. Returns NULL and counts the loss
+ * when the class is over its limit or the ring buffer is full. */
+static __always_inline struct event *reserve(__u32 type, __u32 class)
+{
+	struct event *e;
+
+	if (over_limit(class)) {
+		count(COUNTER_SHED(type));
+		return NULL;
+	}
+	if (cfg_fixed_records)
+		e = take(class, sizeof(*e) + ARGV_FIXED);
+	else
+		e = take(class, sizeof(*e));
+	if (!e) {
+		count(COUNTER_DROPPED(type));
+		return NULL;
+	}
+	count(COUNTER_SUBMITTED(type));
+	fill_common(e, type);
 	return e;
 }
 
@@ -81,12 +129,14 @@ static __always_inline void fill_sock(struct event *e, struct sock *sk)
 	}
 }
 
-SEC("tracepoint/sched/sched_process_exec")
-int handle_exec(void *ctx)
+/* Send an exec with an argv block of cap bytes, a compile-time constant.
+ * Returns false when there is no space for it. */
+static __always_inline bool send_exec(__u32 cap)
 {
-	struct event *e = reserve(EV_EXEC);
+	struct event *e = take(CLASS_HIGH, sizeof(*e) + cap);
 	if (!e)
-		return 0;
+		return false;
+	fill_common(e, EV_EXEC);
 
 	struct task_struct *t = (struct task_struct *)bpf_get_current_task();
 	struct mm_struct *mm = BPF_CORE_READ(t, mm);
@@ -94,12 +144,30 @@ int handle_exec(void *ctx)
 	long unsigned int end = BPF_CORE_READ(mm, arg_end);
 	__u64 len = end > start ? end - start : 0;
 	e->argv_len = len;
-	if (len > ARGV_MAX)
-		len = ARGV_MAX;
-	if (len > 0 && bpf_probe_read_user(e->argv, len, (void *)start) < 0)
+	if (len > cap)
+		len = cap;
+	if (len > 0 && bpf_probe_read_user((char *)(e + 1), len, (void *)start) < 0)
 		e->argv_len = 0;
 
 	bpf_ringbuf_submit(e, 0);
+	return true;
+}
+
+/* The end of a long argv is worth less than knowing that the program ran. So
+ * once the ring buffer is filling up, or has no room for a full record, the
+ * exec is sent with a short argv instead. */
+SEC("tracepoint/sched/sched_process_exec")
+int handle_exec(void *ctx)
+{
+	bool sent;
+
+	if (cfg_fixed_records)
+		sent = send_exec(ARGV_FIXED);
+	else if (cfg_fixed_argv)
+		sent = send_exec(ARGV_FULL);
+	else
+		sent = (events_below(LIMIT_ARGV) && send_exec(ARGV_FULL)) || send_exec(ARGV_SHORT);
+	count(sent ? COUNTER_SUBMITTED(EV_EXEC) : COUNTER_DROPPED(EV_EXEC));
 	return 0;
 }
 
@@ -111,7 +179,7 @@ int handle_exit(void *ctx)
 	if ((__u32)id != (__u32)(id >> 32))
 		return 0;
 
-	struct event *e = reserve(EV_EXIT);
+	struct event *e = reserve(EV_EXIT, CLASS_MID);
 	if (!e)
 		return 0;
 
@@ -132,7 +200,7 @@ int BPF_PROG(handle_fork, struct task_struct *parent, struct task_struct *child)
 	if (cpid != ctgid)
 		return 0;
 
-	struct event *e = reserve(EV_FORK);
+	struct event *e = reserve(EV_FORK, CLASS_LOW);
 	if (!e)
 		return 0;
 
@@ -146,7 +214,7 @@ int BPF_PROG(handle_fork, struct task_struct *parent, struct task_struct *child)
 SEC("kprobe/tcp_connect")
 int BPF_KPROBE(handle_tcp_connect, struct sock *sk)
 {
-	struct event *e = reserve(EV_TCP_CONNECT);
+	struct event *e = reserve(EV_TCP_CONNECT, CLASS_HIGH);
 	if (!e)
 		return 0;
 	fill_sock(e, sk);
@@ -159,7 +227,7 @@ int BPF_KRETPROBE(handle_inet_csk_accept, struct sock *newsk)
 {
 	if (!newsk)
 		return 0;
-	struct event *e = reserve(EV_TCP_ACCEPT);
+	struct event *e = reserve(EV_TCP_ACCEPT, CLASS_MID);
 	if (!e)
 		return 0;
 	fill_sock(e, newsk);
@@ -172,7 +240,7 @@ int BPF_KRETPROBE(handle_inet_csk_accept, struct sock *newsk)
 SEC("kprobe/udp_sendmsg")
 int BPF_KPROBE(handle_udp_sendmsg, struct sock *sk, struct msghdr *msg, size_t len)
 {
-	struct event *e = reserve(EV_UDP_SEND);
+	struct event *e = reserve(EV_UDP_SEND, CLASS_LOW);
 	if (!e)
 		return 0;
 	e->bytes = (__u32)len;
