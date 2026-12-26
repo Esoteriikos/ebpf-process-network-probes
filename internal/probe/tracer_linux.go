@@ -189,16 +189,24 @@ func (t *Tracer) Counters() (Counters, error) {
 	return c, nil
 }
 
-// Close detaches everything.
-func (t *Tracer) Close() error {
+// Detach stops the probes. What they already sent can still be read, and the
+// counters stay readable. Detaching again does nothing.
+func (t *Tracer) Detach() error {
 	var first error
-	for _, r := range t.readers {
-		if err := r.rd.Close(); err != nil && first == nil {
+	for _, l := range t.links {
+		if err := l.Close(); err != nil && first == nil {
 			first = err
 		}
 	}
-	for _, l := range t.links {
-		if err := l.Close(); err != nil && first == nil {
+	t.links = nil
+	return first
+}
+
+// Close detaches the probes and frees everything.
+func (t *Tracer) Close() error {
+	first := t.Detach()
+	for _, r := range t.readers {
+		if err := r.rd.Close(); err != nil && first == nil {
 			first = err
 		}
 	}
