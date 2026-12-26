@@ -9,7 +9,7 @@ RUN go mod download
 
 FROM toolchain AS build
 COPY . .
-RUN go generate ./internal/probe && CGO_ENABLED=0 go build -o /out/ ./cmd/probes
+RUN go generate ./internal/probe && CGO_ENABLED=0 go build -o /out/ ./cmd/probes ./benchmarks
 
 FROM debian:bookworm-slim
 COPY --from=build /out/ /usr/local/bin/
