@@ -1,4 +1,4 @@
-.PHONY: all generate build test integration image container-integration
+.PHONY: all generate build test integration benchmark image container-integration
 
 all: generate build
 
@@ -7,7 +7,7 @@ generate:
 	go generate ./internal/probe
 
 build:
-	go build -o bin/ ./cmd/probes
+	go build -o bin/ ./cmd/probes ./benchmarks
 
 test:
 	go vet ./...
@@ -16,6 +16,17 @@ test:
 # Loads the probes into the running kernel, so the test binaries run as root.
 integration:
 	go test -tags integration -exec sudo -p 1 -count=1 -timeout 3m -v ./...
+
+# Level of load, runs per rate and seconds per run. The sources run one at a time.
+RATES ?= 100,500,1000,2000
+REPEAT ?= 3
+RUN = sudo ./bin/benchmarks run --rates $(RATES) --repeat $(REPEAT) --duration 5s
+benchmark: build
+	$(RUN) --source ebpf --ringbuf-bytes 16MiB --out results/probes-16MiB.json
+	$(RUN) --source ebpf --ringbuf-bytes 64KiB --out results/probes-64KiB.json
+	$(RUN) --source poll --interval 100ms --out results/poller-100ms.json
+	$(RUN) --source poll --interval 10ms --out results/poller-010ms.json
+	./bin/benchmarks table results/*.json
 
 # The same tests in a container, for machines without clang or Go.
 image:
