@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 // Every generated event must be captured exactly once at a modest rate.
 func TestCapturesEveryGeneratedEvent(t *testing.T) {
 	b := benchFlags{source: "ebpf", rates: "100", classes: "exec,connect,udp", duration: 3 * time.Second,
-		settle: 500 * time.Millisecond, queue: 65536, policy: "drop-oldest", ring: "16MiB"}
+		settle: 500 * time.Millisecond, queue: 65536, policy: "drop-oldest", ring: "16MiB", transport: "watermark"}
 	cfg, err := b.config(false, nil)
 	if err != nil {
 		t.Fatal(err)

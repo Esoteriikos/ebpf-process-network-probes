@@ -4,6 +4,7 @@ package probe
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -58,11 +59,50 @@ func joinNames(ns []Name) string {
 	return strings.Join(s, ",")
 }
 
+// Transport says how event classes share ring buffer space. The values match
+// enum transport in bpf/event.h.
+type Transport uint32
+
+const (
+	// Single is one ring buffer, first come first served.
+	Single Transport = iota
+	// Watermark is one ring buffer in which low-value events are refused
+	// above half full and mid-value events above three quarters.
+	Watermark
+	// Split gives half the space to a ring buffer for high-value events and
+	// a quarter each to one for mid-value and one for low-value events.
+	Split
+)
+
+var transportNames = []string{"single", "watermark", "split"}
+
+func (t Transport) String() string {
+	if int(t) < len(transportNames) {
+		return transportNames[t]
+	}
+	return fmt.Sprintf("transport%d", uint32(t))
+}
+
+// ParseTransport is the inverse of String.
+func ParseTransport(s string) (Transport, error) {
+	if i := slices.Index(transportNames, s); i >= 0 {
+		return Transport(i), nil
+	}
+	return 0, fmt.Errorf("unknown transport %q (want one of %s)", s, strings.Join(transportNames, ", "))
+}
+
 // Options configures the loader.
 type Options struct {
-	// RingBytes is the ring buffer size. It must be a power of two and a
-	// multiple of the page size. Zero means 16 MiB.
+	// RingBytes is the ring buffer space for all classes together. It must
+	// be a power of two and a multiple of the page size, and at least four
+	// pages for Split. Zero means 16 MiB.
 	RingBytes uint32
+	Transport Transport
+	// FixedRecords gives every event the same record size, with an argv
+	// block whether it needs one or not. FixedArgv never shortens argv to
+	// save an exec. They turn off two choices so each can be measured.
+	FixedRecords bool
+	FixedArgv    bool
 	// Probes selects which programs to attach. Nil means all.
 	Probes map[Name]bool
 	// Strict makes a failed attach fatal instead of logged.
@@ -72,14 +112,18 @@ type Options struct {
 // Counters are the kernel-side totals read from the counters map.
 type Counters struct {
 	Submitted [event.TypeCount]uint64
-	Dropped   [event.TypeCount]uint64
+	Dropped   [event.TypeCount]uint64 // no space left
+	Shed      [event.TypeCount]uint64 // refused at the class limit to leave space for higher classes
 }
 
-// TotalDropped sums drops over all types.
-func (c Counters) TotalDropped() uint64 {
+// Lost is what the kernel side did not send for one type.
+func (c Counters) Lost(t event.Type) uint64 { return c.Dropped[t] + c.Shed[t] }
+
+// TotalLost sums losses over all types.
+func (c Counters) TotalLost() uint64 {
 	var n uint64
-	for _, v := range c.Dropped {
-		n += v
+	for t := range c.Dropped {
+		n += c.Lost(event.Type(t))
 	}
 	return n
 }

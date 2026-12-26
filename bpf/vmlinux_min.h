@@ -49,6 +49,9 @@ enum bpf_map_type {
 	BPF_MAP_TYPE_RINGBUF = 27,
 };
 
+/* bpf_ringbuf_query flag */
+#define BPF_RB_AVAIL_DATA 0
+
 #define AF_INET 2
 #define AF_INET6 10
 

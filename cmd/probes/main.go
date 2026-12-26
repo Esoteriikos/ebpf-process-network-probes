@@ -35,12 +35,17 @@ func cmdTrace(args []string) error {
 	var c cli.Common
 	c.Register(fs)
 	ring := fs.String("ringbuf-bytes", "16MiB", "kernel ring buffer size (power of two, multiple of page size; suffixes KiB, MiB)")
+	transport := fs.String("transport", "watermark", "how event classes share the ring buffer: watermark, split or single")
 	probes := fs.String("probes", "all", "comma list of probes: exec,exit,fork,tcp_connect,tcp_accept,udp_send")
 	strict := fs.Bool("strict", false, "fail if any probe does not attach")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	ringBytes, err := cli.ParseBytes(*ring)
+	if err != nil {
+		return err
+	}
+	tr, err := probe.ParseTransport(*transport)
 	if err != nil {
 		return err
 	}
@@ -58,12 +63,12 @@ func cmdTrace(args []string) error {
 	}
 	defer closeOut()
 
-	t, err := probe.Open(probe.Options{RingBytes: uint32(ringBytes), Probes: names, Strict: *strict})
+	t, err := probe.Open(probe.Options{RingBytes: uint32(ringBytes), Transport: tr, Probes: names, Strict: *strict})
 	if err != nil {
 		return err
 	}
 	defer t.Close()
-	fmt.Fprintf(os.Stderr, "attached: %s\nring buffer: %d bytes, queue: %d (%s)\n", t.Attach.Summary(), t.RingBytes(), c.Queue, pol)
+	fmt.Fprintf(os.Stderr, "attached: %s\nring buffer: %d bytes (%s), queue: %d (%s)\n", t.Attach.Summary(), t.RingBytes(), tr, c.Queue, pol)
 
 	reg := metrics.New()
 	if err := cli.ServeMetrics(c.Metrics, reg); err != nil {

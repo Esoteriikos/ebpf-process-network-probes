@@ -21,7 +21,19 @@ func TestCountersTotals(t *testing.T) {
 	c.Submitted[1] = 2
 	c.Submitted[4] = 3
 	c.Dropped[6] = 5
-	if c.TotalSubmitted() != 5 || c.TotalDropped() != 5 {
-		t.Fatalf("totals %d %d", c.TotalSubmitted(), c.TotalDropped())
+	c.Shed[6] = 4
+	if c.TotalSubmitted() != 5 || c.TotalLost() != 9 || c.Lost(6) != 9 {
+		t.Fatalf("totals %d %d", c.TotalSubmitted(), c.TotalLost())
+	}
+}
+
+func TestParseTransport(t *testing.T) {
+	for _, want := range []Transport{Single, Watermark, Split} {
+		if got, err := ParseTransport(want.String()); err != nil || got != want {
+			t.Fatalf("%s: %v %v", want, got, err)
+		}
+	}
+	if _, err := ParseTransport("double"); err == nil {
+		t.Fatal("unknown transport accepted")
 	}
 }

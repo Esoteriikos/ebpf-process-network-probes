@@ -124,18 +124,20 @@ func cmdLoadgen(args []string) error {
 }
 
 type benchFlags struct {
-	source   string
-	rates    string
-	classes  string
-	repeat   int
-	duration time.Duration
-	settle   time.Duration
-	queue    int
-	policy   string
-	ring     string
-	interval time.Duration
-	sockPIDs bool
-	out      string
+	source                  string
+	rates                   string
+	classes                 string
+	repeat                  int
+	duration                time.Duration
+	settle                  time.Duration
+	queue                   int
+	policy                  string
+	ring                    string
+	transport               string
+	fixedRecords, fixedArgv bool
+	interval                time.Duration
+	sockPIDs                bool
+	out                     string
 }
 
 func addBench(fs *flag.FlagSet, b *benchFlags) {
@@ -148,6 +150,9 @@ func addBench(fs *flag.FlagSet, b *benchFlags) {
 	fs.IntVar(&b.queue, "queue", 65536, "user-space queue capacity")
 	fs.StringVar(&b.policy, "policy", "drop-oldest", "queue policy")
 	fs.StringVar(&b.ring, "ringbuf-bytes", "16MiB", "ring buffer size (ebpf)")
+	fs.StringVar(&b.transport, "transport", "watermark", "watermark, split or single (ebpf)")
+	fs.BoolVar(&b.fixedRecords, "fixed-records", false, "give every event the same record size (ebpf)")
+	fs.BoolVar(&b.fixedArgv, "fixed-argv", false, "never shorten argv (ebpf)")
 	fs.DurationVar(&b.interval, "interval", 100*time.Millisecond, "scan interval (poll)")
 	fs.BoolVar(&b.sockPIDs, "socket-pids", true, "resolve socket owners (poll)")
 	fs.StringVar(&b.out, "out", "", "write the JSON report here (empty: stdout)")
@@ -199,9 +204,16 @@ func (b *benchFlags) config(samples bool, log io.Writer) (compare.Config, error)
 		if err != nil {
 			return compare.Config{}, err
 		}
+		transport, err := probe.ParseTransport(b.transport)
+		if err != nil {
+			return compare.Config{}, err
+		}
 		cfg.Extra["ringbuf_bytes"] = ringBytes
+		cfg.Extra["transport"] = b.transport
+		cfg.Extra["fixed_records"] = b.fixedRecords
+		cfg.Extra["fixed_argv"] = b.fixedArgv
 		cfg.OpenSource = func() (pipeline.Source, func(), error) {
-			t, err := probe.Open(probe.Options{RingBytes: uint32(ringBytes)})
+			t, err := probe.Open(probe.Options{RingBytes: uint32(ringBytes), Transport: transport, FixedRecords: b.fixedRecords, FixedArgv: b.fixedArgv})
 			if err != nil {
 				return nil, nil, err
 			}

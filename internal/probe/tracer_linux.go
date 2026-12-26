@@ -17,13 +17,20 @@ import (
 	"github.com/Esoteriikos/ebpf-process-network-probes/internal/event"
 )
 
-// Tracer owns the loaded programs, their links and the ring buffer reader.
+// Tracer owns the loaded programs, their links and the ring buffer readers.
 type Tracer struct {
-	objs   probesObjects
-	links  []link.Link
-	rd     *ringbuf.Reader
-	rec    ringbuf.Record
-	Attach AttachResult
+	objs      probesObjects
+	links     []link.Link
+	readers   []*Reader
+	ringBytes uint32
+	Attach    AttachResult
+}
+
+// Reader reads one ring buffer. It is not safe for concurrent use, but
+// different Readers are independent.
+type Reader struct {
+	rd  *ringbuf.Reader
+	rec ringbuf.Record
 	// bootWall is wall-clock time at monotonic zero, used to turn ts_ns into Time.
 	bootWall time.Time
 }
@@ -40,12 +47,27 @@ func Open(opts Options) (*Tracer, error) {
 	if opts.RingBytes == 0 {
 		opts.RingBytes = 16 << 20
 	}
-	if opts.RingBytes&(opts.RingBytes-1) != 0 || opts.RingBytes%uint32(os.Getpagesize()) != 0 {
-		return nil, fmt.Errorf("ring buffer size %d must be a power of two and a multiple of %d", opts.RingBytes, os.Getpagesize())
+	page := uint32(os.Getpagesize())
+	sizes := map[string]uint32{"events": opts.RingBytes, "events_mid": page, "events_low": page}
+	if opts.Transport == Split {
+		sizes = map[string]uint32{"events": opts.RingBytes / 2, "events_mid": opts.RingBytes / 4, "events_low": opts.RingBytes / 4}
 	}
-	spec.Maps["events"].MaxEntries = opts.RingBytes
+	for name, n := range sizes {
+		if n == 0 || n&(n-1) != 0 || n%page != 0 {
+			return nil, fmt.Errorf("ring buffer size %d: %s gets %d bytes, which must be a power of two and a multiple of %d", opts.RingBytes, name, n, page)
+		}
+		spec.Maps[name].MaxEntries = n
+	}
+	for name, v := range map[string]any{
+		"cfg_transport": uint32(opts.Transport), "cfg_ring_bytes": sizes["events"],
+		"cfg_fixed_records": opts.FixedRecords, "cfg_fixed_argv": opts.FixedArgv,
+	} {
+		if err := spec.Variables[name].Set(v); err != nil {
+			return nil, fmt.Errorf("set %s: %w", name, err)
+		}
+	}
 
-	t := &Tracer{Attach: AttachResult{Failed: map[Name]error{}}}
+	t := &Tracer{ringBytes: opts.RingBytes, Attach: AttachResult{Failed: map[Name]error{}}}
 	if err := spec.LoadAndAssign(&t.objs, nil); err != nil {
 		var ve *ebpf.VerifierError
 		if errors.As(err, &ve) {
@@ -100,68 +122,68 @@ func Open(opts Options) (*Tracer, error) {
 		return nil, fmt.Errorf("no probe attached: %s", t.Attach.Summary())
 	}
 
-	rd, err := ringbuf.NewReader(t.objs.Events)
-	if err != nil {
-		t.Close()
-		return nil, fmt.Errorf("open ring buffer: %w", err)
-	}
-	t.rd = rd
-
 	var ts unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
 		t.Close()
 		return nil, fmt.Errorf("clock_gettime: %w", err)
 	}
-	t.bootWall = time.Now().Add(-time.Duration(ts.Nano()))
+	bootWall := time.Now().Add(-time.Duration(ts.Nano()))
+	rings := []*ebpf.Map{t.objs.Events}
+	if opts.Transport == Split {
+		rings = append(rings, t.objs.EventsMid, t.objs.EventsLow)
+	}
+	for _, m := range rings {
+		rd, err := ringbuf.NewReader(m)
+		if err != nil {
+			t.Close()
+			return nil, fmt.Errorf("open ring buffer: %w", err)
+		}
+		t.readers = append(t.readers, &Reader{rd: rd, bootWall: bootWall})
+	}
 	return t, nil
 }
 
-// RingBytes is the ring buffer size actually in use.
-func (t *Tracer) RingBytes() uint32 { return t.objs.Events.MaxEntries() }
+// RingBytes is the ring buffer space for all classes together.
+func (t *Tracer) RingBytes() uint32 { return t.ringBytes }
 
-// Read blocks for the next event. It is not safe for concurrent use.
-func (t *Tracer) Read() (event.Event, error) {
-	if err := t.rd.ReadInto(&t.rec); err != nil {
+// Readers returns one reader per ring buffer, the highest class first.
+func (t *Tracer) Readers() []*Reader { return t.readers }
+
+// Read blocks for the next event.
+func (r *Reader) Read() (event.Event, error) {
+	if err := r.rd.ReadInto(&r.rec); err != nil {
 		return event.Event{}, err
 	}
-	e, err := event.Parse(t.rec.RawSample)
+	e, err := event.Parse(r.rec.RawSample)
 	if err != nil {
 		return event.Event{}, err
 	}
-	e.Time = t.bootWall.Add(time.Duration(e.TsNs))
+	e.Time = r.bootWall.Add(time.Duration(e.TsNs))
 	return e, nil
 }
 
-// SetDeadline bounds later Reads. It blocks while a Read is in progress.
-func (t *Tracer) SetDeadline(d time.Time) { t.rd.SetDeadline(d) }
-
 // Flush makes Read return everything already in the ring buffer and then an
-// error for which IsDone is true.
-func (t *Tracer) Flush() error { return t.rd.Flush() }
+// error for which IsDone is true. It is safe to call while Read blocks.
+func (r *Reader) Flush() error { return r.rd.Flush() }
 
 // IsDone reports whether err ends a run normally: the reader was flushed or
-// closed, or hit its deadline.
+// closed.
 func IsDone(err error) bool {
-	return errors.Is(err, ringbuf.ErrFlushed) || errors.Is(err, ringbuf.ErrClosed) || errors.Is(err, os.ErrDeadlineExceeded)
+	return errors.Is(err, ringbuf.ErrFlushed) || errors.Is(err, ringbuf.ErrClosed)
 }
 
 // Counters reads the per-CPU counters map and sums over CPUs.
 func (t *Tracer) Counters() (Counters, error) {
 	var c Counters
-	for ty := event.Type(0); ty < event.TypeCount; ty++ {
-		var vals []uint64
-		if err := t.objs.Counters.Lookup(uint32(ty), &vals); err != nil {
-			return c, fmt.Errorf("read submitted[%s]: %w", ty, err)
-		}
-		for _, v := range vals {
-			c.Submitted[ty] += v
-		}
-		vals = vals[:0]
-		if err := t.objs.Counters.Lookup(uint32(event.TypeCount)+uint32(ty), &vals); err != nil {
-			return c, fmt.Errorf("read dropped[%s]: %w", ty, err)
-		}
-		for _, v := range vals {
-			c.Dropped[ty] += v
+	for block, dst := range []*[event.TypeCount]uint64{&c.Submitted, &c.Dropped, &c.Shed} {
+		for ty := range dst {
+			var vals []uint64
+			if err := t.objs.Counters.Lookup(uint32(block*len(dst)+ty), &vals); err != nil {
+				return c, fmt.Errorf("read counter %d for %s: %w", block, event.Type(ty), err)
+			}
+			for _, v := range vals {
+				dst[ty] += v
+			}
 		}
 	}
 	return c, nil
@@ -170,8 +192,8 @@ func (t *Tracer) Counters() (Counters, error) {
 // Close detaches everything.
 func (t *Tracer) Close() error {
 	var first error
-	if t.rd != nil {
-		if err := t.rd.Close(); err != nil && first == nil {
+	for _, r := range t.readers {
+		if err := r.rd.Close(); err != nil && first == nil {
 			first = err
 		}
 	}
