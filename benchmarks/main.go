@@ -33,6 +33,7 @@ const usage = `usage: benchmarks <command> [flags]
 
 commands:
   run      generate load at several rates against one source; write JSON
+  soak     run one source for hours under changing load; fail on any problem
   demo     one rate against the probes; print a table and sample events
   poll     the baseline: scan /proc and /proc/net/tcp at an interval
   table    print a Markdown table from the JSON files of earlier runs
@@ -43,7 +44,7 @@ Run "benchmarks <command> -h" for flags.
 
 func main() {
 	commands := map[string]func([]string) error{
-		"run": cmdRun, "demo": cmdDemo, "poll": cmdPoll, "loadgen": cmdLoadgen, "table": cmdTable,
+		"run": cmdRun, "soak": cmdSoak, "demo": cmdDemo, "poll": cmdPoll, "loadgen": cmdLoadgen, "table": cmdTable,
 	}
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
 		fmt.Fprint(os.Stderr, usage)
@@ -268,6 +269,11 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+	return b.write(rep)
+}
+
+// write puts a report where --out says.
+func (b *benchFlags) write(report any) error {
 	w := io.Writer(os.Stdout)
 	if b.out != "" {
 		if err := os.MkdirAll(filepath.Dir(b.out), 0o755); err != nil {
@@ -281,7 +287,44 @@ func cmdRun(args []string) error {
 		w = f
 		fmt.Fprintln(os.Stderr, "wrote", b.out)
 	}
-	return compare.WriteReport(w, rep)
+	return compare.WriteReport(w, report)
+}
+
+func cmdSoak(args []string) error {
+	fs := flag.NewFlagSet("soak", flag.ExitOnError)
+	var b benchFlags
+	addBench(fs, &b)
+	// Quiet and flood in turn, with an output too slow for the flood, so the
+	// queue fills and drains again and again.
+	b.rates, b.hold, b.outputRate, b.duration = "1000,100000", "exec=100,connect=100", "5MiB", time.Minute
+	total := fs.Duration("total", 10*time.Minute, "how long to run; --duration is the length of one round")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ringBytes, err := cli.ParseBytes(b.ring)
+	if err != nil {
+		return err
+	}
+	cfg, err := b.config(false, os.Stderr)
+	if err != nil {
+		return err
+	}
+	pipeline.LimitMemory(b.queue)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	rep, err := compare.RunSoak(ctx, cfg, *total, pipeline.MemoryBound(b.queue, uint32(ringBytes)))
+	if err != nil {
+		return err
+	}
+	if err := b.write(rep); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "%.0f s, %d rounds, %d events read, peak memory %d MiB of %d MiB allowed\n",
+		rep.DurationS, len(rep.Rounds), rep.Stats.Written+rep.Stats.QueueDropped, rep.PeakRSS>>20, rep.MemoryBound>>20)
+	if len(rep.Problems) > 0 {
+		return fmt.Errorf("%d problems:\n%s", len(rep.Problems), strings.Join(rep.Problems, "\n"))
+	}
+	return nil
 }
 
 func cmdDemo(args []string) error {

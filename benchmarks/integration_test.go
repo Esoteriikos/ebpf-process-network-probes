@@ -54,6 +54,27 @@ func TestCapturesEveryGeneratedEvent(t *testing.T) {
 	}
 }
 
+// A short soak, with rounds that overflow the queue, must lose no exec or
+// connect and keep its books straight.
+func TestShortSoak(t *testing.T) {
+	b := benchFlags{source: "ebpf", rates: "500,50000", hold: "exec=50,connect=50", classes: "exec,connect,udp", duration: 3 * time.Second,
+		queue: 4096, policy: "shed-low", ring: "1MiB", transport: "watermark", outputRate: "2MiB"}
+	cfg, err := b.config(false, os.Stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := compare.RunSoak(context.Background(), cfg, 16*time.Second, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Problems) > 0 || len(s.Rounds) < 2 {
+		t.Fatalf("%d rounds, problems %q", len(s.Rounds), s.Problems)
+	}
+	if s.Stats.QueueLost["udp_send"] == 0 {
+		t.Error("the queue never overflowed, so this test proves little")
+	}
+}
+
 // The baseline must work for what it can see: a process and a connection that
 // outlive the scan interval.
 func TestPollerSeesLongLivedActivity(t *testing.T) {
