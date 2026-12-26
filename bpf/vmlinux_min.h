@@ -43,6 +43,12 @@ enum {
 	true = 1,
 };
 
+/* Values are kernel ABI (include/uapi/linux/bpf.h). */
+enum bpf_map_type {
+	BPF_MAP_TYPE_PERCPU_ARRAY = 6,
+	BPF_MAP_TYPE_RINGBUF = 27,
+};
+
 #define AF_INET 2
 #define AF_INET6 10
 
