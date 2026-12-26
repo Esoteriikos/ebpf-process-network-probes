@@ -5,6 +5,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -257,6 +258,52 @@ func TestCancelStopsAnIdleRun(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("run did not stop within 5s of cancel")
+	}
+}
+
+// Events keep coming while a run ends. Every one the kernel counted as sent
+// must still be read.
+func TestCountsMatchWhenStoppedUnderLoad(t *testing.T) {
+	tr := open(t, probe.Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	stop, sent := make(chan struct{}), make(chan struct{}, 2)
+	for range cap(sent) {
+		c, err := net.Dial("udp4", pc.LocalAddr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			defer func() { c.Close(); sent <- struct{}{} }()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_, _ = c.Write([]byte("x"))
+				}
+			}
+		}()
+	}
+	time.AfterFunc(300*time.Millisecond, cancel)
+	st, err := Run(ctx, TracerSource{T: tr}, Config{})
+	close(stop)
+	for range cap(sent) {
+		<-sent
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Read["udp_send"] == 0 {
+		t.Error("no UDP event was read")
+	}
+	if !maps.Equal(st.Read, st.KernelSubmit) {
+		t.Errorf("read %v, but the kernel sent %v", st.Read, st.KernelSubmit)
 	}
 }
 

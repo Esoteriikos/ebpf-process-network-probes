@@ -23,6 +23,7 @@ func Open(Options) (*Tracer, error) { return nil, ErrUnsupported }
 func (t *Tracer) RingBytes() uint32           { return 0 }
 func (t *Tracer) Readers() []*Reader          { return nil }
 func (t *Tracer) Counters() (Counters, error) { return Counters{}, ErrUnsupported }
+func (t *Tracer) Detach() error               { return nil }
 func (t *Tracer) Close() error                { return nil }
 
 func (r *Reader) Read() (event.Event, error) { return event.Event{}, ErrUnsupported }

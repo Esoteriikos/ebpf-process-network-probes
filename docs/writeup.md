@@ -36,7 +36,7 @@ It can be lost at either. The kernel loses events when the reader falls behind, 
 
 **Queue: shed-low.** A full queue drops the oldest event of the lowest class it holds. The rest still come out in order of arrival.
 
-**Counting.** A failed reserve increments a per-CPU counter for that type, and so does a refusal at a watermark. The queue counts by type as well. Every event sent by the kernel is read, and every event read is either written or counted as dropped. The soak test checks both sums.
+**Counting.** A failed reserve increments a per-CPU counter for that type, and so does a refusal at a watermark. The queue counts by type as well. Every event sent by the kernel is read, and every event read is either written or counted as dropped. When a run ends, the probes are detached before the ring buffer is read for the last time, so this holds at the end too. The soak test checks both sums.
 
 **Memory.** The queue holds a fixed number of events, and an event has a largest possible size, so memory has an upper limit:
 
